@@ -86,12 +86,15 @@ def read_env_file(*names):
 def agent_env():
     """A clean environment: nothing from your shell leaks in, and HOME points at
     the agent's own home, so Claude Code ignores your plugins, skills, MCP, CLAUDE.md."""
-    config = {**read_env_file(".env", ".envrc"), **os.environ}
+    config = {**read_env_file(".env", ".envrc"), **{k: v for k, v in os.environ.items() if v}}  # a blank variable doesn't hide .env
     token = config.get("CLAUDE_CODE_OAUTH_TOKEN")
     if not token:
         raise RuntimeError("No CLAUDE_CODE_OAUTH_TOKEN. Run ./setup to add your Claude login")
     return {
-        "PATH": os.environ["PATH"],
+        # Tools the agent installs go in its own home (a volume), so they
+        # survive restarts and image rebuilds without touching the Dockerfile.
+        "PATH": f"{AGENT_HOME}/.local/bin:{AGENT_HOME}/.fly/bin:{os.environ['PATH']}",
+        "NPM_CONFIG_PREFIX": f"{AGENT_HOME}/.local",   # npm install -g lands there too
         "HOME": str(AGENT_HOME),
         "LANG": os.environ.get("LANG", "en_US.UTF-8"),
         "TERM": os.environ.get("TERM", "xterm-256color"),

@@ -21,7 +21,7 @@ from pathlib import Path
 from harness.agent import WORKSPACE, read_env_file
 from harness.db import DB_PATH, connect
 
-config = {**read_env_file(".env", ".envrc"), **os.environ}
+config = {**read_env_file(".env", ".envrc"), **{k: v for k, v in os.environ.items() if v}}  # a blank variable doesn't hide .env
 if not config.get("TELEGRAM_BOT_TOKEN"):
     sys.exit("telegram: no TELEGRAM_BOT_TOKEN. Run ./setup to connect your Telegram bot")
 API = f"https://api.telegram.org/bot{config['TELEGRAM_BOT_TOKEN']}"

@@ -24,3 +24,9 @@ site chats. When they refer to something you don't remember, grep it. It's read-
 
 @memory/instructions.md
 @memory/index.md
+
+## Installing tools
+This container is your sandbox: install what you need. Put tools in ~/.local/bin
+(or use the tool's own installer, e.g. `curl -L https://fly.io/install.sh | sh`;
+`uv tool install`, `npm install -g`). They persist across restarts. You have no root,
+so no apt. Use secrets with `with-secrets NAME -- command`. Run one command per call.

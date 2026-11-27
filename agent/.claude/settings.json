@@ -22,17 +22,9 @@
       "Read(/run/agent-secrets/**)"
     ],
     "ask": [
-      "Bash(with-secrets:*)",
       "Bash(git push:*)",
-      "Bash(gh:*)",
-      "Bash(ssh:*)",
-      "Bash(scp:*)",
-      "Bash(rsync:*)",
       "Bash(npm publish:*)",
-      "Bash(docker push:*)",
-      "Bash(fly:*)",
-      "Bash(flyctl:*)",
-      "Bash(vercel:*)"
+      "Bash(docker push:*)"
     ]
   }
 }

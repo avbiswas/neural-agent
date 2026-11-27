@@ -31,7 +31,7 @@ services:
       - ./agent:/app/agent
       # Read-only: its permissions (settings.json) and skill scripts. Otherwise
       # the agent could allow itself anything, or rewrite an allowed script.
-      - ./agent/.claude:/app/agent/.claude:ro
+      # - ./agent/.claude:/app/agent/.claude:ro   # off: the agent may edit its own settings
       - agent-home:/app/data/agent-home
       - workspace-git:/app/data/workspace.git     # the workspace's git history
       - agent-secrets:/run/agent-secrets:ro       # your keys, used through with-secrets

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Rebuild and restart every service with the values in .env, ignoring any
+# leftover token variables in the calling shell (compose lets the shell win).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+unset CLAUDE_CODE_OAUTH_TOKEN TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TS_AUTHKEY TS_HOSTNAME
+docker compose up -d --build --force-recreate
+docker compose ps --format '{{.Service}}  {{.Status}}'
