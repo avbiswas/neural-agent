@@ -23,6 +23,7 @@ WORKSPACE_GIT = ROOT / "data" / "workspace.git"
 # a socket. Our MCP server is a separate service the agent calls over HTTP.
 RUNNER = os.environ.get("RUNNER", "127.0.0.1:9000")
 MCP_URL = os.environ.get("MCP_URL", "http://127.0.0.1:8001/mcp")
+RUN_TIMEOUT = 1800  # seconds; long enough for a task handed to Opus
 
 # Only the built-in tools the agent needs. Leaving out Claude Code's own
 # scheduling/notification tools (CronCreate, ScheduleWakeup, PushNotification...)
@@ -194,57 +195,82 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="sonnet",
     # then on the socket is claude's stdin (to it) and stdout (from it).
     host, port = RUNNER.split(":")
     sock = socket.create_connection((host, int(port)))
-    stdin, stdout = sock.makefile("w"), sock.makefile("r")
-    stdin.write(json.dumps(command) + "\n")
+    stdin = stdout = reader = None
+    try:
+        stdin, stdout = sock.makefile("w"), sock.makefile("r")
+        stdin.write(json.dumps(command) + "\n")
 
-    def send(text):
-        stdin.write(json.dumps({"type": "user",
-                                "message": {"role": "user", "content": text}}) + "\n")
-        stdin.flush()
+        def send(text):
+            stdin.write(json.dumps({"type": "user",
+                                    "message": {"role": "user", "content": text}}) + "\n")
+            stdin.flush()
 
-    # A background thread reads stdout, so the loop below can also check for
-    # new messages while Claude is busy.
-    lines = queue.Queue()
-    def read_stdout():
-        for line in iter(stdout.readline, ""):
-            lines.put(line)
-        lines.put(None)  # process exited
-    threading.Thread(target=read_stdout, daemon=True).start()
+        # A background thread reads stdout, so the loop below can also check for
+        # new messages while Claude is busy.
+        lines = queue.Queue()
+        def read_stdout():
+            try:
+                for line in iter(stdout.readline, ""):
+                    lines.put(line)
+            except OSError as error:
+                lines.put(error)
+            finally:
+                lines.put(None)  # process exited or the connection failed
+        reader = threading.Thread(target=read_stdout, daemon=True)
+        reader.start()
 
-    send(prompt)
-    # 30 minutes: enough for a long task handed to Opus (see agent/.claude/agents).
-    results, last_check, deadline, stdin_open = [], 0, time.time() + 1800, True
-    context_tokens = 0  # size of the conversation at the latest model call
-    while True:
-        if stdin_open and time.time() - last_check >= 1:
-            for text in more_messages():
-                send(text)
-            last_check = time.time()
-        if time.time() > deadline:
-            sock.close()  # the runner kills claude when we hang up
-            raise RuntimeError("agent timed out")
+        send(prompt)
+        # 30 minutes: enough for a long task handed to Opus (see agent/.claude/agents).
+        results, last_check, deadline, stdin_open = [], 0, time.monotonic() + RUN_TIMEOUT, True
+        context_tokens = 0  # size of the conversation at the latest model call
+        while True:
+            if stdin_open and time.monotonic() - last_check >= 1:
+                for text in more_messages():
+                    send(text)
+                last_check = time.monotonic()
+            if time.monotonic() > deadline:
+                raise RuntimeError("agent timed out")
+            try:
+                line = lines.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if line is None:
+                break
+            if isinstance(line, OSError):
+                raise line
+            event = json.loads(line)
+            if on_event:
+                on_event(event)
+            if event["type"] == "assistant" and event["message"].get("usage"):
+                u = event["message"]["usage"]
+                context_tokens = (u["input_tokens"] + u.get("cache_creation_input_tokens", 0)
+                                  + u.get("cache_read_input_tokens", 0) + u["output_tokens"])
+            if event["type"] == "result":
+                results.append(event)
+                # End Claude's input, but keep the socket open while it drains
+                # results for any prompts steered in just before this one ended.
+                # A socket disconnect is reserved for cancellation.
+                if stdin_open:
+                    stdin.write(json.dumps({"type": "close_stdin"}) + "\n")
+                    stdin.flush()
+                    stdin_open = False
+
+    finally:
+        # close() alone leaves a socket alive while makefile() objects refer
+        # to it. Shutdown wakes both the runner and our blocked reader first.
         try:
-            line = lines.get(timeout=0.2)
-        except queue.Empty:
-            continue
-        if line is None:
-            break
-        event = json.loads(line)
-        if on_event:
-            on_event(event)
-        if event["type"] == "assistant" and event["message"].get("usage"):
-            u = event["message"]["usage"]
-            context_tokens = (u["input_tokens"] + u.get("cache_creation_input_tokens", 0)
-                              + u.get("cache_read_input_tokens", 0) + u["output_tokens"])
-        if event["type"] == "result":
-            results.append(event)
-            # The turn is over: closing stdin tells claude to exit. (A message
-            # that slipped in just before this still gets its own result.)
-            if stdin_open:
-                sock.shutdown(socket.SHUT_WR)  # = closing claude's stdin
-                stdin_open = False
-
-    sock.close()
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        if reader is not None:
+            reader.join()
+        for stream in (stdin, stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        sock.close()
     if not results:
         raise RuntimeError("agent exited without a result")
     if results[-1].get("is_error"):
