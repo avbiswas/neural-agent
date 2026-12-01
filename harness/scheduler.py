@@ -44,7 +44,9 @@ def site_notes():
             for n in notes)
         text = (f"[Site] Your site {folder.name} (sites/{folder.name}/) sent "
                 f"{'a notification' if len(notes) == 1 else f'{len(notes)} notifications'}:\n{lines}\n\n"
-                f"Do what you planned when you built it. Message the person only if it's worth it.")
+                f"The person just did this on the page, so they may be waiting: do what you planned "
+                f"when you built it, then tell them in a line or two what you did (send_message). "
+                f"Stay quiet only if the page told them nothing comes back.")
         db.execute("INSERT INTO events (source, text) VALUES ('site', ?)", (text,))
         done.append((folder.name, files))
     return done

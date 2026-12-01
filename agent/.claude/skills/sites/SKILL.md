@@ -89,12 +89,15 @@ Pick the lightest one that does the job:
 - **Live data:** a backend that computes on request, when a daily snapshot
   would be stale.
 
-Make sure the person can see what happened: after a `save` or `notify`, the
-page should say so ("Sent. Your agent will pick this up."). Show what you did
-in the page itself, for example by marking items as handled in the state, or
-tell them in chat. When a notify wakes you, you're in a fresh session: work
-from the message, the data and the files, and remember that the person isn't
-watching the chat.
+Make sure the person can see what happened. After a `save` or `notify`, the
+page should say so ("Sent. Your agent will pick this up."). When a notify wakes
+you, the person just acted and is probably waiting. Do the work, then tell them
+in a line or two what you did (send_message), and mark handled items in the
+state where the page shows them. You're in a fresh session: work from the
+message, the data and the files. The run is added to the conversation log, so
+the main chat knows about it too.
+- Load `window.site` before using it. It's added first in `<head>`, so inline
+  scripts anywhere in the page can use it directly.
 
 ## A server of your own (live data, APIs, full apps)
 

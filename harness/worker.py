@@ -186,6 +186,8 @@ while True:
     reply_to(events, reply)
     if event["source"] in USER_SOURCES:  # the conversation log (history.py)
         log(event["source"], "\n".join(e["text"] for e in events), reply)
+    elif event["source"] == "site":  # something the person did on a page: the chat should know
+        log("site", event["text"], reply)
     print(f"worker: {ids} processing -> done      reply={reply!r}")
     print(f"        tokens in={result['input_tokens']} out={result['output_tokens']} "
           f"context={result['context_tokens']} cost=${result['cost_usd']:.4f}")

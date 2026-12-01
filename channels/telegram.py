@@ -60,8 +60,15 @@ def save_file(message):
     path = UPLOADS / f"{datetime.now():%Y-%m-%d}" / f"{message['message_id']}-{name}"
     path.parent.mkdir(parents=True, exist_ok=True)
     url = f"https://api.telegram.org/file/bot{config['TELEGRAM_BOT_TOKEN']}/{remote}"
-    with urllib.request.urlopen(url, timeout=60) as response:
-        path.write_bytes(response.read())
+    for attempt in range(3):  # connections to Telegram drop now and then: try again
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                path.write_bytes(response.read())
+            break
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(2)
     return path.relative_to(WORKSPACE), None
 
 

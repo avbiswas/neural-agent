@@ -92,8 +92,13 @@ class Sites(http.server.SimpleHTTPRequestHandler):
         if path.is_dir() and self.path.split("?")[0].endswith("/"):
             path = path / "index.html"
         if path.suffix == ".html" and path.is_file():
-            # The page as written, plus the SDK and our chat widget.
-            page = path.read_bytes() + b'\n<script src="/_site.js"></script><script src="/_chat.js"></script>\n'
+            # The page as written, plus the SDK (first in <head>, so the page's own
+            # scripts can use window.site) and our chat widget (at the end).
+            page = path.read_bytes()
+            head = re.search(rb"<head[^>]*>", page, re.I) or re.search(rb"<html[^>]*>", page, re.I)
+            at = head.end() if head else 0
+            page = (page[:at] + b'<script src="/_site.js"></script>' + page[at:]
+                    + b'\n<script src="/_chat.js"></script>\n')
             return self.reply(page, "text/html; charset=utf-8")
         if path.is_file() and self.headers.get("Range"):
             return self.ranged(path)
