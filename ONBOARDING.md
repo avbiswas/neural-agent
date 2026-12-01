@@ -33,19 +33,17 @@ Works on macOS, Linux and Windows.
    Windows: install WSL once (in PowerShell: `wsl --install`, then restart),
    open **Ubuntu** from the Start menu, and in Docker Desktop's settings turn
    on Resources, WSL integration, Ubuntu. Run everything below in Ubuntu.
-3. **Download the agent.** Paste:
+3. **Install it.** Paste:
 
-       git clone https://github.com/avbiswas/neural-agent.git
-       cd neural-agent
+       curl -fsSL https://raw.githubusercontent.com/avbiswas/neural-agent/main/install.sh | bash
 
-   (If it says `git` isn't installed: on macOS, click Install when asked and
-   paste the lines again; on Linux or WSL, run `sudo apt install -y git` first.)
-4. **Run setup:**
-
-       ./setup
-
-   Prefer clicking to typing? Run `./setup --web` and open
-   http://localhost:8090 instead. Same steps.
+   This downloads it to `~/neural-agent` and runs setup, which asks a few
+   questions. (If it says `git` isn't installed: on macOS, run
+   `xcode-select --install`; on Linux or WSL, run `sudo apt install -y git`.)
+   Prefer clicking to typing? Afterwards run `cd ~/neural-agent && ./setup --web`
+   and open http://localhost:8090. Same steps.
+4. **To update later,** run the same command again. It gets the latest code
+   and restarts the agent; your settings and its memory stay as they are.
 
 The agent runs while your computer is awake and Docker is running.
 
