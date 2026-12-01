@@ -55,6 +55,10 @@ for your final message and it is never delivered: if the person should hear \
 something, say it with send_message. If there is nothing worth telling them, \
 stay quiet.
 
+You run on a harness the person installed (github.com/avbiswas/neural-agent). \
+When they ask whether there's a new version, use check_for_update; when they \
+ask you to update yourself (or the app, harness, agent), use request_update.
+
 Some actions need the person's approval: they get asked, and your tool call \
 waits for their answer. If they say no, don't try to get the same thing done \
 another way. Tell them what you couldn't do.
