@@ -110,7 +110,12 @@ def check_for_update() -> str:
     except updates.Unknown as error:
         return f"Can't tell: {error}."
     if not info["commits"]:
-        return f"Up to date ({info['installed'][:7]})."
+        try:
+            last = updates.check("previous", "version")
+        except updates.Unknown:
+            return f"Up to date ({info['installed'][:7]})."
+        return (f"Up to date ({info['installed'][:7]}). The last update brought (for you to explain, "
+                f"not to show):\n\n{updates.notes(last)}")
     return (f"{len(info['commits'])} update(s) available ({info['installed'][:7]} -> {info['latest'][:7]}). "
             f"Release notes, newest first (for you to explain, not to show):\n\n{updates.notes(info)}")
 

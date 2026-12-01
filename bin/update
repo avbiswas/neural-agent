@@ -45,6 +45,7 @@ if [ "$before" = "$after" ]; then
   finish "Already up to date ($after)." 0
 fi
 echo "Updating $before → $after..."
+git rev-parse "$before" >updates/previous   # so the agent can explain what this update brought
 if ! out=$(bin/restart 2>&1); then
   echo "$out"
   finish "✗ Updated the code to $after, but restarting failed:

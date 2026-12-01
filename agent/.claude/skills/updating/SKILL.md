@@ -58,7 +58,5 @@ date, just say so.
 ## After an update
 
 The harness tells them it's done (or the error), so you don't need to follow
-up. If they ask what's new afterwards, `check_for_update` will say
-you're up to date, so read the recent commits on GitHub
-(`https://github.com/avbiswas/neural-agent/commits/main`) and explain them the
-same way.
+up. If they ask what's new afterwards, `check_for_update` says you're up to
+date and gives the notes of the last update: explain them the same way.

@@ -18,14 +18,16 @@ class Unknown(Exception):
     """We can't tell (no version file, GitHub unreachable, a local build)."""
 
 
-def check():
+def check(since="version", until="main"):
     """{"installed", "latest", "commits": [{"sha", "subject", "body"}]}, oldest first.
-    No commits: up to date."""
+    No commits: up to date. check("previous", installed) is what the last update brought."""
     try:
-        installed = (UPDATES / "version").read_text().strip()
+        installed = (UPDATES / since).read_text().strip()
+        if until != "main":
+            until = (UPDATES / until).read_text().strip()
     except OSError:
         raise Unknown("can't tell which version is installed: the person should run bin/update once")
-    url = f"https://api.github.com/repos/{REPO}/compare/{installed}...main"
+    url = f"https://api.github.com/repos/{REPO}/compare/{installed}...{until}"
     try:
         request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
         data = json.load(urllib.request.urlopen(request, timeout=20))
