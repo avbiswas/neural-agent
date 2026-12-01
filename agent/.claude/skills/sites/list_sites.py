@@ -1,4 +1,4 @@
-"""List the hosted sites: name, URL, last update, title and description."""
+"""List the hosted sites: name, URL, last update, title, description, folder, keywords."""
 import os
 import re
 from datetime import datetime
@@ -15,10 +15,12 @@ if not sites:
 for index in sites:
     html = index.read_text(errors="ignore") if index.exists() else ""
     title = re.search(r"<title>(.*?)</title>", html, re.S | re.I)
-    description = re.search(r'<meta\s+name="description"\s+content="(.*?)"', html, re.S | re.I)
+    meta = lambda name: (m := re.search(rf'<meta\s+name="{name}"\s+content="(.*?)"', html, re.S | re.I)) and m.group(1).strip()
     updated = datetime.fromtimestamp(max(f.stat().st_mtime for f in index.parent.rglob("*")))
     print(f"{index.parent.name}\n"
           f"  url:         {BASE_URL}/{index.parent.name}/\n"
           f"  updated:     {updated:%Y-%m-%d %H:%M}\n"
           f"  title:       {title.group(1).strip() if title else '-'}\n"
-          f"  description: {description.group(1).strip() if description else '-'}")
+          f"  description: {meta('description') or '-'}\n"
+          f"  folder:      {meta('folder') or '-'}\n"
+          f"  keywords:    {meta('keywords') or '-'}")

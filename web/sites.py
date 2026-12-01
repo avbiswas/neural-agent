@@ -12,6 +12,7 @@ from your main chat: the agent can answer questions about the page, look
 things up, and change the page when you ask. Pick Sonnet or Opus in the widget.
 """
 import functools
+import html as html_lib
 import http.client
 import http.server
 import json
@@ -41,6 +42,7 @@ HOST = os.environ.get("SITES_HOST", "127.0.0.1")  # 0.0.0.0 inside Docker; compo
 
 WIDGET = (Path(__file__).parent / "site_chat.js").read_text()
 SDK = (Path(__file__).parent / "site_sdk.js").read_text()  # window.site: save, load, notify
+MAP = (Path(__file__).parent / "site_map.js").read_text()  # the sitemap: search every site from any page
 CHAT_TOOLS = "Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"  # no shell
 # Paths as the runner sees them: a site chat must not touch memory or instructions.
 KEEP_OUT = [f"{tool}(/{WORKSPACE}/{path})" for tool in ("Edit", "Write")
@@ -49,7 +51,7 @@ CHAT_PROMPT = """\
 You're chatting with the person about one of their private web pages, which \
 you (their assistant) made. This is a side conversation, separate from their \
 main chat. Answer questions about the page, look things up on the web, and \
-change the page when they ask: make small edits to the files in its folder, \
+change the page when they ask (including its folder or keywords meta tags): make small edits to the files in its folder, \
 and never touch anything outside that folder. Pages have window.site \
 (save/load entries, get/set shared state, notify to wake the main agent): see \
 .claude/skills/sites/SKILL.md if a change needs it. After a change, say in a \
@@ -73,6 +75,47 @@ def status(event):
                 "WebFetch": f"Opening {args.get('url', '')}"}.get(name, f"Using {name}")
 
 
+def meta(html, name):
+    tag = re.search(rf'<meta\s+name="{name}"\s+content="(.*?)"', html, re.S | re.I)
+    return html_lib.unescape(tag.group(1).strip()) if tag else ""
+
+
+def plain(fragment):
+    return " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
+
+
+def site_index():
+    """Every site, for the sitemap: its title, description, keywords and folder
+    (from <meta> tags in index.html), headings, comments and some of its text."""
+    out = []
+    for folder in sorted(SITES.iterdir()):
+        index = folder / "index.html"
+        if folder.name.startswith(".") or not (index.exists() or (folder / "site.json").exists()):
+            continue
+        html = index.read_text(errors="ignore") if index.exists() else ""
+        title = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+        body = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
+        out.append({
+            "name": folder.name,
+            "url": f"/{folder.name}/",
+            "title": plain(title.group(1)) if title else folder.name,
+            "description": meta(html, "description"),
+            "keywords": [k.strip() for k in meta(html, "keywords").split(",") if k.strip()],
+            "folder": meta(html, "folder").strip("/"),
+            "headings": [{"text": plain(text), "id": (re.search(r'id="([^"]+)"', attrs) or [None, None])[1]}
+                         for attrs, text in re.findall(r"<h[1-3]([^>]*)>(.*?)</h[1-3]>", body, re.S | re.I)][:40],
+            "comments": [c for c in (plain(c) for c in re.findall(r"<!--(.*?)-->", html, re.S)) if c][:20],
+            "text": plain(re.sub(r"<!--.*?-->", " ", body))[:3000],
+            "updated": last_change(folder),
+        })
+    return out
+
+
+SITEMAP_PAGE = b"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>All sites</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0"><script src="/_map.js" data-page></script></body></html>"""
+
+
 def last_change(folder):
     """When anything in a site's folder last changed (to offer a reload)."""
     return max((p.stat().st_mtime for p in folder.rglob("*") if p.is_file()), default=0)
@@ -84,6 +127,12 @@ class Sites(http.server.SimpleHTTPRequestHandler):
             return self.reply(WIDGET.encode(), "text/javascript")
         if self.path == "/_site.js":
             return self.reply(SDK.encode(), "text/javascript")
+        if self.path == "/_map.js":
+            return self.reply(MAP.encode(), "text/javascript")
+        if self.path == "/_sites.json":
+            return self.reply(json.dumps(site_index()).encode(), "application/json")
+        if self.path.split("?")[0] == "/":
+            return self.reply(SITEMAP_PAGE, "text/html; charset=utf-8")
         if self.saved_data() or self.backend():
             return
         if self.private():
@@ -98,7 +147,7 @@ class Sites(http.server.SimpleHTTPRequestHandler):
             head = re.search(rb"<head[^>]*>", page, re.I) or re.search(rb"<html[^>]*>", page, re.I)
             at = head.end() if head else 0
             page = (page[:at] + b'<script src="/_site.js"></script>' + page[at:]
-                    + b'\n<script src="/_chat.js"></script>\n')
+                    + b'\n<script src="/_chat.js"></script><script src="/_map.js"></script>\n')
             return self.reply(page, "text/html; charset=utf-8")
         if path.is_file() and self.headers.get("Range"):
             return self.ranged(path)

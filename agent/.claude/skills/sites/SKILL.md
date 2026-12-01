@@ -27,9 +27,23 @@ it first: if a fitting site exists, update it instead of making a new one.
 3. Always include `<title>`, `<meta name="description" content="one line about the page">`
    and `<meta name="viewport" content="width=device-width, initial-scale=1">`.
    The title and description are how you'll recognise the site later.
+   Also include `<meta name="keywords" content="tag, tag, tag">` (3–8 words the
+   person might search for) and `<meta name="folder" content="Topic/Sub">`. Reuse
+   a folder `list_sites.py` already shows when one fits; invent one only when
+   none does. Give main sections `<h2 id="...">` so search can jump to them.
 4. The person mostly opens these on a phone: make the page readable on a small screen.
 5. Keep it self-contained. Inline CSS and JS are best; libraries from a CDN are fine.
 6. Updating a site keeps the same URL, so the person's old link shows the new version.
+
+## Folders and the sitemap
+
+Every page gets a "🗂 Sites" button (and ⌘K / Ctrl+K) that searches all
+sites by title, keywords, folder, headings, `<!-- comments -->` and text, or
+browses them by folder. The root URL is the same list as a page. All of it
+comes from the meta tags above, so there's nothing else to register.
+
+To move a site to a folder, or retag it, edit only its `folder` / `keywords`
+meta tags. Folders are labels: the URL never changes. Nested folders use `/`.
 
 ## Share it
 
