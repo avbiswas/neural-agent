@@ -12,10 +12,15 @@ from your main chat: the agent can answer questions about the page, look
 things up, and change the page when you ask. Pick Sonnet or Opus in the widget.
 """
 import functools
+import http.client
 import http.server
 import json
 import os
+import re
 import secrets
+import threading
+import time
+import urllib.parse
 from pathlib import Path
 
 from harness.agent import WORKSPACE, run_agent
@@ -23,9 +28,19 @@ from harness.history import log
 
 SITES = Path(__file__).parents[1] / "agent" / "sites"
 SITES.mkdir(parents=True, exist_ok=True)
+DATA = SITES.parent / "sites-data"          # what pages save, and the backends table
+BACKENDS = DATA / ".backends.json"          # written by harness/backends.py in the runner
+RUNNER_HOST = os.environ.get("RUNNER", "127.0.0.1:9000").split(":")[0]
+PORT = int(os.environ.get("SITES_PORT", 8080))
+PRIVATE = {"site.json", "server", "node_modules"}  # never served as files, nor dotfiles; compared lowercased
+MAX_BODY = 1_000_000                        # one saved entry, in bytes
+MAX_UPLOAD = 100_000_000                    # a request to a site's own server
+HOP_BY_HOP = {"connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
+APPEND = threading.Lock()
 HOST = os.environ.get("SITES_HOST", "127.0.0.1")  # 0.0.0.0 inside Docker; compose publishes it on 127.0.0.1
 
 WIDGET = (Path(__file__).parent / "site_chat.js").read_text()
+SDK = (Path(__file__).parent / "site_sdk.js").read_text()  # window.site: save, load, notify
 CHAT_TOOLS = "Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"  # no shell
 # Paths as the runner sees them: a site chat must not touch memory or instructions.
 KEEP_OUT = [f"{tool}(/{WORKSPACE}/{path})" for tool in ("Edit", "Write")
@@ -35,7 +50,9 @@ You're chatting with the person about one of their private web pages, which \
 you (their assistant) made. This is a side conversation, separate from their \
 main chat. Answer questions about the page, look things up on the web, and \
 change the page when they ask: make small edits to the files in its folder, \
-and never touch anything outside that folder. After a change, say in a \
+and never touch anything outside that folder. Pages have window.site \
+(save/load entries, get/set shared state, notify to wake the main agent): see \
+.claude/skills/sites/SKILL.md if a change needs it. After a change, say in a \
 sentence what you changed: they get a button to reload the page. Keep answers \
 short and conversational, like chat messages."""
 chats = {}  # chat id (given to the browser) -> {"session", "model", "history"}
@@ -65,18 +82,222 @@ class Sites(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/_chat.js":
             return self.reply(WIDGET.encode(), "text/javascript")
+        if self.path == "/_site.js":
+            return self.reply(SDK.encode(), "text/javascript")
+        if self.saved_data() or self.backend():
+            return
+        if self.private():
+            return self.send_error(404)
         path = Path(self.translate_path(self.path))
-        if path.is_dir() and self.path.endswith("/"):
+        if path.is_dir() and self.path.split("?")[0].endswith("/"):
             path = path / "index.html"
         if path.suffix == ".html" and path.is_file():
-            # The page as written, plus our chat widget.
-            page = path.read_bytes() + b'\n<script src="/_chat.js"></script>\n'
+            # The page as written, plus the SDK and our chat widget.
+            page = path.read_bytes() + b'\n<script src="/_site.js"></script><script src="/_chat.js"></script>\n'
             return self.reply(page, "text/html; charset=utf-8")
+        if path.is_file() and self.headers.get("Range"):
+            return self.ranged(path)
         super().do_GET()  # everything else as is (and /folder -> /folder/ redirects)
 
+    def do_HEAD(self):
+        if not self.backend():
+            self.send_error(404) if self.private() else super().do_HEAD()
+
+    def private(self):
+        """site.json, dotfiles, server/ and node_modules/ are never served as files.
+        Judged on the path as it will be opened, so encodings and #... don't get round it."""
+        try:
+            parts = Path(self.translate_path(self.path)).relative_to(SITES).parts
+        except ValueError:
+            return True
+        return any(p.startswith(".") or p.lower() in PRIVATE for p in parts)
+
+    def body(self, limit=MAX_BODY):
+        """The request body, or None after replying with an error."""
+        if self.headers.get("Transfer-Encoding"):
+            self.send_error(411, "Send a Content-Length")
+            return None
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if not 0 <= length <= limit:
+            self.send_error(413 if length > limit else 400)
+            return None
+        return self.rfile.read(length)
+
+    def json_body(self):
+        raw = self.body()
+        if raw is None:
+            return None, False
+        try:
+            return json.loads(raw or b"null"), True
+        except ValueError:
+            self.send_error(400, "Send JSON")
+            return None, False
+
+    def end_headers(self):
+        if "download" in self.path.partition("?")[2].split("&"):
+            name = Path(self.path.split("?")[0]).name
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Accept-Ranges", "bytes")
+        super().end_headers()
+
+    def ranged(self, path):
+        """Part of a file, so audio and video can seek (iPhones need it to play at all)."""
+        size = path.stat().st_size
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers["Range"].strip())
+        if not match or not any(match.groups()):
+            return super().do_GET()
+        start, end = match.groups()
+        start, end = (int(start), int(end or size - 1)) if start else (size - int(end), size - 1)
+        start, end = max(start, 0), min(end, size - 1)
+        if start > end:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{size}")
+            return self.end_headers()
+        self.send_response(206)
+        self.send_header("Content-Type", self.guess_type(str(path)))
+        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+        with path.open("rb") as file:
+            file.seek(start)
+            left = end - start + 1
+            while left and (chunk := file.read(min(left, 1 << 16))):
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
+    def saved_data(self):
+        """/<site>/_data/<name>: POST adds a JSON entry, GET lists them.
+        /<site>/_state/<name>: one JSON document, GET reads it, POST replaces it."""
+        match = re.fullmatch(r"/([a-z0-9][a-z0-9_-]*)/_(data|state)/([a-z0-9][a-z0-9_-]*)", self.path.split("?")[0])
+        if not match:
+            return False
+        site, kind, name = match.groups()
+        if not (SITES / site).is_dir():
+            self.send_error(404)
+            return True
+        if kind == "state":
+            return self.state(DATA / site / f"{name}.json")
+        file = DATA / site / f"{name}.jsonl"
+        if self.command == "POST":
+            data, ok = self.json_body()
+            if not ok:
+                return True
+            file.parent.mkdir(parents=True, exist_ok=True)
+            line = json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "data": data}) + "\n"
+            with APPEND, file.open("a") as out:  # one entry at a time: lines never interleave
+                out.write(line)
+            self.reply(b'{"ok": true}', "application/json")
+        else:
+            entries = []
+            for line in file.read_text().splitlines() if file.exists() else []:
+                try:
+                    entries.append(json.loads(line))
+                except ValueError:
+                    pass  # a damaged line (say, hand-edited) doesn't break the rest
+            self.reply(json.dumps(entries).encode(), "application/json")
+        return True
+
+    def state(self, file):
+        if self.command != "POST":
+            self.reply(file.read_bytes() if file.exists() else b"null", "application/json")
+            return True
+        data, ok = self.json_body()
+        if not ok:
+            return True
+        file.parent.mkdir(parents=True, exist_ok=True)
+        temp = file.with_name(f".{file.name}.{time.time_ns()}.tmp")
+        temp.write_text(json.dumps(data))
+        temp.replace(file)  # all or nothing: a reader never sees half a document
+        self.reply(b'{"ok": true}', "application/json")
+        return True
+
+    def notify(self):
+        """/<site>/_notify: the page tells the agent something happened.
+        harness/scheduler.py picks these up and wakes the agent."""
+        match = re.fullmatch(r"/([a-z0-9][a-z0-9_-]*)/_notify", self.path.split("?")[0])
+        if not match:
+            return False
+        site = match.group(1)
+        if not (SITES / site).is_dir():
+            self.send_error(404)
+            return True
+        body, ok = self.json_body()
+        if not ok:
+            return True
+        if not isinstance(body, dict) or "message" not in body:
+            self.send_error(400, 'Send {"message": "...", "data": ...}')
+            return True
+        message = str(body["message"])[:2000]
+        folder = DATA / ".inbox" / site
+        folder.mkdir(parents=True, exist_ok=True)
+        note = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "message": message, "data": body.get("data")}
+        name = f"{time.time_ns()}.json"
+        (folder / f".{name}.tmp").write_text(json.dumps(note))
+        (folder / f".{name}.tmp").replace(folder / name)  # the scheduler only ever sees whole notes
+        self.reply(b'{"ok": true}', "application/json")
+        return True
+
+    def backend(self):
+        """Forward to the site's own server, if it has one for this path."""
+        site = self.path.lstrip("/").split("/")[0].split("?")[0]
+        try:
+            info = json.loads(BACKENDS.read_text()).get(site)
+        except (OSError, ValueError):
+            return False
+        rest = self.path[len(site) + 1:]
+        if not info or not (info["routes"] == "all" or rest == "/api" or rest.startswith(("/api/", "/api?"))):
+            return False
+        if self.cross_site():  # no other website can post to a site's server
+            self.send_error(403, "Cross-site request")
+            return True
+        body = self.body(limit=MAX_UPLOAD)
+        if body is None:
+            return True
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_BY_HOP}
+        headers["X-Forwarded-Prefix"] = f"/{site}"  # Host stays the browser's: redirects point back here
+        try:
+            upstream = http.client.HTTPConnection(RUNNER_HOST, info["port"], timeout=600)
+            upstream.request(self.command, self.path, body, headers)  # the full path: apps use BASE_PATH
+            response = upstream.getresponse()
+        except OSError:
+            self.send_error(502, f"The {site} server isn't running (see sites-data/{site}/backend.log)")
+            return True
+        self.send_response_only(response.status, response.reason)
+        for key, value in response.getheaders():
+            if key.lower() not in HOP_BY_HOP:
+                self.send_header(key, value)
+        self.send_header("Connection", "close")
+        super(http.server.SimpleHTTPRequestHandler, self).end_headers()
+        self.close_connection = True
+        try:
+            while chunk := response.read1(1 << 16):  # stream as it comes (server-sent events work)
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except OSError:
+            pass  # the browser went away
+        finally:
+            upstream.close()
+        return True
+
+    do_PUT = do_PATCH = do_DELETE = do_OPTIONS = lambda self: self.backend() or self.send_error(404)
+
+    def cross_site(self):
+        """A write sent by some other website the person has open (the browser says so)."""
+        return (self.command not in ("GET", "HEAD", "OPTIONS")
+                and self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"))
+
     def do_POST(self):
+        # Our endpoints take JSON only. A browser won't send that from another
+        # website without asking first, and we never say yes, so no other site
+        # can post here, wake the agent or drive the site chat.
+        ours = self.path == "/_chat" or re.search(r"^/[^/]+/_(data|state|notify)(/|$|\?)", self.path)
+        if ours and self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            return self.send_error(415, "Send JSON (Content-Type: application/json)")
         if self.path != "/_chat":
-            return self.send_error(404)
+            return self.saved_data() or self.notify() or self.backend() or self.send_error(404)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         model = "opus" if body.get("model") == "opus" else "sonnet"
         site = body["page"].strip("/").split("/")[0]
@@ -118,6 +339,7 @@ class Sites(http.server.SimpleHTTPRequestHandler):
         except Exception as error:
             send({"reply": f"Something went wrong: {error}", "error": True})
 
+
     def reply(self, body, content_type):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
@@ -127,5 +349,5 @@ class Sites(http.server.SimpleHTTPRequestHandler):
 
 
 handler = functools.partial(Sites, directory=SITES)
-print(f"sites: serving agent/sites/ on http://{HOST}:8080")
-http.server.ThreadingHTTPServer((HOST, 8080), handler).serve_forever()
+print(f"sites: serving agent/sites/ on http://{HOST}:{PORT}")
+http.server.ThreadingHTTPServer((HOST, PORT), handler).serve_forever()

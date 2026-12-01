@@ -9,7 +9,7 @@ DB_PATH = Path(__file__).parents[1] / "data" / "harness.db"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
     id         INTEGER PRIMARY KEY,
-    source     TEXT NOT NULL,                 -- who woke the agent: 'cli', later 'telegram', 'timer'
+    source     TEXT NOT NULL,                 -- who woke the agent: 'cli', 'telegram', 'timer', 'site'
     text       TEXT NOT NULL,
     model      TEXT,                          -- set by a timer: 'sonnet' | 'opus' (chat: always sonnet)
     status     TEXT NOT NULL DEFAULT 'pending',  -- pending -> processing -> done | failed

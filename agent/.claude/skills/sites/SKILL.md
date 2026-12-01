@@ -22,6 +22,7 @@ it first: if a fitting site exists, update it instead of making a new one.
 ## Create or update a site
 
 1. Pick a short folder name: lowercase words joined by hyphens, like `laptop-comparison`.
+   `window.site` only works with names like that (a-z, 0-9, `-`, `_`).
 2. Write `sites/<name>/index.html`. Extra files (CSS, JS, images, data) can sit next to it.
 3. Always include `<title>`, `<meta name="description" content="one line about the page">`
    and `<meta name="viewport" content="width=device-width, initial-scale=1">`.
@@ -35,7 +36,120 @@ it first: if a fitting site exists, update it instead of making a new one.
 Run `list_sites.py` to get the site's URL and put that link in your final
 message, with one line on what's on the page.
 
+## Saving input and waking yourself (`window.site`)
+
+Every HTML page gets a small SDK as `window.site`, so you don't need a server
+of your own for this:
+
+```js
+await site.save("answers", {...})          // add an entry to sites-data/<site>/answers.jsonl
+const entries = await site.load("answers") // [{at, data}, ...]
+await site.get("board")                    // one JSON document: sites-data/<site>/board.json
+await site.set("board", {...})             // replace it
+await site.notify("Form submitted", {...}) // wake you with this message (+ optional data)
+```
+
+- `get` and `set` hold shared state that you and the page both change. For
+  example, you write `sites-data/<site>/board.json` (a list of ideas) and the
+  page marks them approved or skipped with `set`. Write the file whole, the
+  same way the page does.
+
+- `save` and `load` keep data outside `sites/`, so editing a page never loses
+  it. Keys are lowercase letters, digits, `-` and `_`. An entry can be up to
+  1 MB. Use them for forms, votes, notes and checklists.
+- `notify` is how a page reaches you. Call it only where you want to act, for
+  example when a form is submitted or an idea is approved, not on every click.
+  Calls from one site within about 10 seconds of each other arrive together, as
+  one message, and a site wakes you at most once a minute. Pass whatever you'll need in `data` (or point at the saved key).
+  When it wakes you, you get a fresh session: work from the message and the
+  files, and message the person only if it's worth it.
+- A page with its own server can use the same SDK with
+  `<script src="/_site.js"></script>`. A backend can call the same endpoints
+  at `$SITES_API/<site>/_notify`, `/_data/<key>` and `/_state/<key>`. POST with
+  `Content-Type: application/json`, which every POST needs. For
+  example, a backend that finishes a long job can notify you.
+
+- Every site shares one address, so any page can read and write another
+  site's data. That's fine for the person's own pages. Just don't build one
+  page that clears another page's data.
+
+## Workflows with the person
+
+Pick the lightest one that does the job:
+
+- **Ask them something:** a form that `save`s the answers and then
+  `notify`s you. In your chat message, say you'll pick the answers up when they
+  submit, so they don't need to paste anything.
+- **Let them decide:** you write the options into state, they approve, skip
+  or edit them on the page, and a "Done" button notifies you. Act only on what
+  they approved. This suits video ideas, X drafts and anything that needs
+  their OK before it goes out.
+- **Let them track something:** a checklist or notes kept in state, with no
+  notify. Read it when they ask, or from a schedule.
+- **Live data:** a backend that computes on request, when a daily snapshot
+  would be stale.
+
+Make sure the person can see what happened: after a `save` or `notify`, the
+page should say so ("Sent. Your agent will pick this up."). Show what you did
+in the page itself, for example by marking items as handled in the state, or
+tell them in chat. When a notify wakes you, you're in a fresh session: work
+from the message, the data and the files, and remember that the person isn't
+watching the chat.
+
+## A server of your own (live data, APIs, full apps)
+
+When a page needs code running on the server, add `sites/<site>/site.json`:
+
+```json
+{"setup": "npm ci && npm run build", "backend": "npm start", "routes": "api"}
+```
+
+- `backend` is required. It starts a few seconds after you save the file and
+  runs in your own sandbox, in the site's folder. It must listen on `$PORT`
+  on `0.0.0.0`.
+- `setup` is optional. It runs once before every start, so don't put
+  downloads in it that only need to happen once.
+- With `"routes": "api"` (the default), only `/<site>/api/...` goes to your
+  server and the site's files are served as usual. With `"routes": "all"`,
+  every request under `/<site>/` goes to your server.
+- Requests arrive with their full path (`/<site>/api/x`). The base path is in
+  `$BASE_PATH`: use it as Next.js `basePath`, for example.
+- Other variables you get: `$SITE`, plus `$DATA_DIR` (`sites-data/<site>/`) for
+  its files and databases (SQLite works well). Its environment holds none of
+  your logins, but it runs as you, so treat its code as your own. Wrap the
+  command in `with-secrets` if it needs a key.
+- The server is restarted when it crashes (after 1, 2, 4 ... minutes, at most
+  an hour apart; `crashes` in `.backends.json` counts them, and `setup` reruns
+  each time), when you
+  edit `site.json`, and whenever the containers restart. Deleting `site.json`
+  stops it. To restart it after a code change, run `touch sites/<site>/site.json`.
+- Output goes to `sites-data/<site>/backend.log`, and
+  `sites-data/.backends.json` shows each server's port and whether it's up.
+  Check both after starting one, and test it with
+  `curl localhost:<port>/<site>/api/...`.
+- Python works as it is. For Node, install it once into your home (it stays
+  there across restarts), never per request:
+  `curl -fsSL https://nodejs.org/dist/v22.11.0/node-v22.11.0-linux-x64.tar.xz | tar -xJ -C ~/.local && mv ~/.local/node-v22* ~/.local/node`.
+  Check `uname -m` first, and use `linux-arm64` on ARM. `~/.local/node/bin`
+  is already on the server's PATH.
+- With `"routes": "all"`, the pages come from your server, so they get neither
+  the chat button nor `window.site`. Add `<script src="/_site.js"></script>`
+  yourself. With `"api"`, pages are served as usual and get both.
+- Other websites can't POST to your server: the browser marks cross-site
+  requests, and the sites server refuses them. Request bodies need a
+  Content-Length (no chunked uploads) and can be up to 100 MB.
+
+## Share files (images, audio, video, PDFs)
+
+Put the file in a site folder and send the link. A folder with no
+`index.html` shows a list of its files. Audio and video can seek. Add
+`?download` to a link to make it download instead of opening.
+
 ## Rules
+
+- `site.json`, dotfiles, and `server/` and `node_modules/` folders are never
+  served as files, so keep backend code in `server/`. Everything else in a
+  site folder can be opened by the person.
 
 - Pages are private to the person's devices, but never put passwords, API keys
   or tokens in a page.

@@ -3,9 +3,52 @@ a timer is just one more thing that writes a row into `events`.
 
     uv run python -m harness.scheduler
 """
+import json
 import time
+from pathlib import Path
 
 from harness.db import connect, next_run
+
+# Pages tell the agent things with site.notify() (web/site_sdk.js): web/sites.py
+# leaves one file per call in sites-data/.inbox/<site>/.
+INBOX = Path(__file__).parents[1] / "agent" / "sites-data" / ".inbox"
+QUIET = 10  # seconds with no new note from a site before we wake the agent: a burst is one run
+GAP = 60    # and at most one run per site a minute, so a runaway page can't spin the agent
+MAX_NOTES = 30
+last_wake = {}
+
+
+def site_notes():
+    """Queue a run for each site with notes waiting. Returns the files to delete
+    once the transaction commits (deleted earlier, a crash would lose them)."""
+    done = []
+    for folder in (f for f in INBOX.iterdir() if f.is_dir()) if INBOX.exists() else []:
+        files = sorted(folder.glob("*.json"))  # whole notes only (written as .tmp, then renamed)
+        if not files or time.time() - last_wake.get(folder.name, 0) < GAP:
+            continue
+        settled = time.time() - files[-1].stat().st_mtime >= QUIET
+        waited = time.time() - files[0].stat().st_mtime >= GAP  # a page that never pauses still gets through
+        if not (settled or waited):
+            continue
+        notes = []
+        for file in files:
+            try:
+                notes.append(json.loads(file.read_text()))
+            except ValueError:
+                pass
+        dropped = max(0, len(notes) - MAX_NOTES)
+        notes = notes[-MAX_NOTES:]
+        lines = (f"({dropped} earlier ones dropped)\n" if dropped else "") + "\n".join(
+            f"- {n.get('at')}: {n.get('message')}"
+            + (f"\n  data: {json.dumps(n['data'])[:4000]}" if n.get("data") is not None else "")
+            for n in notes)
+        text = (f"[Site] Your site {folder.name} (sites/{folder.name}/) sent "
+                f"{'a notification' if len(notes) == 1 else f'{len(notes)} notifications'}:\n{lines}\n\n"
+                f"Do what you planned when you built it. Message the person only if it's worth it.")
+        db.execute("INSERT INTO events (source, text) VALUES ('site', ?)", (text,))
+        done.append((folder.name, files))
+    return done
+
 
 db = connect()
 
@@ -34,5 +77,19 @@ while True:
         text = timer["prompt"] if timer["prompt"].startswith("/") else f"{what}: {timer['prompt']}"
         db.execute("INSERT INTO events (source, text, model) VALUES ('timer', ?, ?)", (text, timer["model"]))
         print(f"scheduler: timer #{timer['id']} fired -> inbox   {timer['prompt']!r}")
+    try:
+        db.execute("SAVEPOINT notes")
+        notes = site_notes()
+        db.execute("RELEASE notes")
+    except Exception as error:  # a bad note must never stop the timers
+        db.execute("ROLLBACK TO notes")
+        db.execute("RELEASE notes")
+        notes = []
+        print(f"scheduler: site notes: {error}")
     db.execute("COMMIT")
+    for site, files in notes:  # committed: now the notes can go
+        last_wake[site] = time.time()
+        for file in files:
+            file.unlink(missing_ok=True)
+        print(f"scheduler: {len(files)} note(s) from {site} -> inbox")
     time.sleep(1)

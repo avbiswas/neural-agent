@@ -105,7 +105,7 @@ def check_tailscale(key):
 def prepare_folders():
     """On a server everything belongs to root, but the agent's services run as
     an ordinary user (uid 1000): give it its own folders."""
-    for name in ["agent", "agent/sites", "agent/uploads"]:
+    for name in ["agent", "agent/sites", "agent/sites-data", "agent/uploads"]:
         folder = PROJECT / name
         folder.mkdir(exist_ok=True)
         if folder.stat().st_uid == 0:

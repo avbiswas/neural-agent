@@ -14,6 +14,7 @@ import subprocess
 import threading
 
 from harness.agent import WORKSPACE, agent_env, prepare_home
+from harness.backends import supervise
 
 HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")  # 0.0.0.0 in Docker (compose network only)
 
@@ -41,6 +42,7 @@ class Run(socketserver.StreamRequestHandler):
             print(f"runner: claude finished (exit {claude.wait()})")
 
 
+supervise()  # the sites' own servers (see backends.py)
 socketserver.ThreadingTCPServer.allow_reuse_address = True
 print(f"runner: waiting for the worker on {HOST}:9000")
 socketserver.ThreadingTCPServer((HOST, 9000), Run).serve_forever()

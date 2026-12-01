@@ -26,6 +26,7 @@ services:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       SITES_URL: ${SITES_URL:-http://127.0.0.1:8080}
       SECRETS_URL: ${SECRETS_URL:-http://127.0.0.1:8081}
+      SITES_API: http://sites:8080   # site backends call the sites server here (_notify, _data)
       TZ: ${TZ:-UTC}
     volumes:
       - ./agent:/app/agent
@@ -61,6 +62,9 @@ services:
   scheduler:
     <<: *harness
     command: python -m harness.scheduler
+    volumes:
+      - harness-data:/app/data
+      - ./agent/sites-data:/app/agent/sites-data  # pages' "new entry" markers
 
   telegram:
     <<: *harness
@@ -87,6 +91,7 @@ services:
       TZ: ${TZ:-UTC}        # local times in the conversation log
     volumes:
       - ./agent/sites:/app/agent/sites:ro
+      - ./agent/sites-data:/app/agent/sites-data  # what pages save; the backends' ports
       - chat-history:/app/agent/history           # site chats go in the conversation log
       - agent-secrets:/run/agent-secrets:ro       # to mask secrets in the log
 
