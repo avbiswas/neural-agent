@@ -103,6 +103,9 @@ def agent_env():
         "CLAUDE_CODE_OAUTH_TOKEN": token,          # subscription login via `claude setup-token`
         "DISABLE_AUTOUPDATER": "1",                # don't install updates into the agent's home
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",    # memory is ours to build, not Claude Code's
+        # Let background subagents run up to 30 min after a turn before
+        # stopping them (Claude Code's default is 10 min).
+        "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000",
         "MCP_TOOL_TIMEOUT": "600000",              # let `approve` wait for the person (ms)
         # Where the agent's sites are reachable (the sites skill prints links with it).
         "SITES_URL": config.get("SITES_URL", "http://127.0.0.1:8080"),
