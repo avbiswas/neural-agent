@@ -112,7 +112,7 @@ def check_for_update() -> str:
     if not info["commits"]:
         return f"Up to date ({info['installed'][:7]})."
     return (f"{len(info['commits'])} update(s) available ({info['installed'][:7]} -> {info['latest'][:7]}). "
-            f"Release notes, newest first:\n\n{updates.notes(info)}")
+            f"Release notes, newest first (for you to explain, not to show):\n\n{updates.notes(info)}")
 
 
 @server.tool()

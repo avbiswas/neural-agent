@@ -23,7 +23,9 @@ message already includes them.
 
 ## 2. Tell them what it gives them
 
-Turn the notes into a few short bullets, in their terms: what they can now do,
+The notes are commit messages, written for developers: they're for you to
+understand the update, never to show. Don't paste or quote them. Turn them
+into a few short bullets, in their terms: what they can now do,
 or what works better. "Your pages get a search across all your sites (⌘K)" beats
 "Sites: automatic sitemap". Skip internal changes like refactors and docs, or
 sum them up in one line ("plus some fixes"). Keep it to a chat message.
@@ -55,5 +57,8 @@ date, just say so.
 
 ## After an update
 
-The harness sends them the result itself ("✓ Updated a → b" or the error),
-so you don't need to follow up.
+The harness tells them it's done (or the error), so you don't need to follow
+up. If they ask what's new afterwards, `check_for_update` will say
+you're up to date, so read the recent commits on GitHub
+(`https://github.com/avbiswas/neural-agent/commits/main`) and explain them the
+same way.

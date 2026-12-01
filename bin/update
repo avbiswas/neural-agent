@@ -44,13 +44,10 @@ git rev-parse HEAD >updates/version   # what's installed: the agent compares it 
 if [ "$before" = "$after" ]; then
   finish "Already up to date ($after)." 0
 fi
-changes=$(git log --format='  · %s' "$before..$after")
-echo "Updating $before → $after:"
-echo "$changes"
+echo "Updating $before → $after..."
 if ! out=$(bin/restart 2>&1); then
   echo "$out"
   finish "✗ Updated the code to $after, but restarting failed:
 $(echo "$out" | tail -15)" 1
 fi
-finish "✓ Updated $before → $after:
-$changes" 0
+finish "✓ Updated to the latest version ($after). Ask your agent what's new." 0

@@ -38,7 +38,8 @@ def update_check():
     text = (f"[Update check] A new version of your harness is on GitHub "
             f"({info['installed'][:7]} -> {info['latest'][:7]}). Release notes, newest first:\n\n"
             f"{updates.notes(info)}\n\nUse the updating skill: tell the person what it gives them "
-            f"and ask whether to update now. This message came from the harness, not from them.")
+            f"and ask whether to update now. The notes are for you: explain them, don't show them. "
+            f"This message came from the harness, not from them.")
     db.execute("INSERT INTO events (source, text) VALUES (?, ?)", (last_channel(db), text))
     print(f"scheduler: update {info['latest'][:7]} available -> asking in the chat")
 last_wake = {}
