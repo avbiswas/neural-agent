@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Run what you're working on in your own agent, without pushing to GitHub.
+#
+#   bin/deploy-local              this repo's current state -> ../neural-agent-live
+#   bin/deploy-local ~/other-copy another install
+#   bin/deploy-local --release    back to GitHub's main (what everyone else runs)
+#
+# The install gets exactly this repo's code (committed or not, with jj every
+# edit is in @), checked out as a detached commit. Its own files (.env, agent/,
+# volumes) are never touched. Then it's rebuilt and restarted.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+DEV=$PWD
+
+if [ "${1:-}" = "--release" ]; then
+  LIVE=$(cd "${2:-../neural-agent-live}" && pwd)
+  git -C "$LIVE" fetch -q origin main
+  git -C "$LIVE" checkout -q --detach origin/main
+  echo "$LIVE: now on GitHub's main ($(git -C "$LIVE" log -1 --format='%h %s'))"
+else
+  LIVE=$(cd "${1:-../neural-agent-live}" && pwd)
+  if command -v jj >/dev/null && [ -d .jj ]; then
+    rev=$(jj log -r @ --no-graph -T commit_id)   # snapshots your edits first
+  else
+    [ -z "$(git status --porcelain)" ] || { echo "Commit first: git deploys commits only."; exit 1; }
+    rev=$(git rev-parse HEAD)
+  fi
+  git update-ref refs/deploy/live "$rev"           # not a branch: jj and GitHub never see it
+  git -C "$LIVE" fetch -q "$DEV" refs/deploy/live
+  git -C "$LIVE" checkout -q --detach FETCH_HEAD
+  echo "$LIVE: now on your local ${rev:0:8} ($(git -C "$LIVE" log -1 --format='%s' | head -c 60))"
+fi
+
+if [ -n "$(git -C "$LIVE" status --porcelain)" ]; then
+  echo "Warning: $LIVE has changed tracked files (shown below); they were kept:"
+  git -C "$LIVE" status --short
+fi
+"$LIVE/bin/restart"
