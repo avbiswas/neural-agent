@@ -11,22 +11,17 @@ agent.py), and only this side touches the database.
 import asyncio
 import json
 import os
-import urllib.error
-import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from croniter import croniter
-from pathlib import Path
-
 from mcp.server.mcpserver import MCPServer
 
+from harness import updates
 from harness.db import DB_TIME, connect, last_channel, next_run
 
 server = MCPServer("harness")
 MAX_SCHEDULES = 10                       # so a confused agent can't flood its own inbox
 APPROVAL_TIMEOUT = 300                   # seconds to wait for the person before saying no
-UPDATES = Path(__file__).parents[1] / "updates"  # ./updates on the computer: bin/update watches it
-REPO = "avbiswas/neural-agent"
 
 
 def local(utc_text):
@@ -108,40 +103,29 @@ def cancel_timer(timer_id: int) -> str:
 
 @server.tool()
 def check_for_update() -> str:
-    """Check whether a newer version of you (the harness) is on GitHub, and
-    what changed. Use it when the person asks, or from a schedule if they
-    want to hear about updates."""
+    """Check whether a newer version of you (the harness) is on GitHub, with
+    its release notes (the new commits). See the updating skill."""
     try:
-        installed = (UPDATES / "version").read_text().strip()
-    except OSError:
-        return "Can't tell which version is installed: the person should run bin/update once on their computer."
-    url = f"https://api.github.com/repos/{REPO}/compare/{installed}...main"
-    try:
-        request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
-        compare = json.load(urllib.request.urlopen(request, timeout=20))
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return f"The installed version ({installed[:7]}) isn't on GitHub: a local build, so updating would replace it with GitHub's main."
-        return f"error: GitHub said {error.code}"
-    except OSError as error:
-        return f"error: couldn't reach GitHub ({error})"
-    if not compare["ahead_by"]:
-        return f"Up to date ({installed[:7]})."
-    changes = "\n".join(f"- {c['commit']['message'].splitlines()[0]}" for c in compare["commits"][-30:])
-    return f"{compare['ahead_by']} update(s) available ({installed[:7]} -> {compare['commits'][-1]['sha'][:7]}):\n{changes}"
+        info = updates.check()
+    except updates.Unknown as error:
+        return f"Can't tell: {error}."
+    if not info["commits"]:
+        return f"Up to date ({info['installed'][:7]})."
+    return (f"{len(info['commits'])} update(s) available ({info['installed'][:7]} -> {info['latest'][:7]}). "
+            f"Release notes, newest first:\n\n{updates.notes(info)}")
 
 
 @server.tool()
 def request_update() -> str:
-    """Update yourself to the latest version on GitHub. Only when the person
-    asks for it. A job on their computer pulls the code and restarts every
+    """Update yourself to the latest version on GitHub. Only after the person
+    said yes (see the updating skill). A job on their computer pulls the code and restarts every
     service, which ends this turn too; they get a chat message when it's done.
     Tell them that in a sentence, and don't do anything else after this."""
-    if not (UPDATES / ".installed").exists():
+    if not (updates.UPDATES / ".installed").exists():
         return ("error: this install can't update itself. Tell the person to run bin/update "
                 "(or bin/install-updater, so you can do it next time) on their computer.")
     try:
-        (UPDATES / "requested").write_text(datetime.now(timezone.utc).isoformat())
+        (updates.UPDATES / "requested").write_text(datetime.now(timezone.utc).isoformat())
     except OSError as error:
         return f"error: couldn't ask for the update ({error})"
     return "Update requested: it starts within seconds. The person gets a message when it's done."

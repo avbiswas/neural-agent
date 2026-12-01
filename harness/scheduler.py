@@ -7,6 +7,7 @@ import json
 import time
 from pathlib import Path
 
+from harness import updates
 from harness.db import connect, last_channel, next_run
 
 # Pages tell the agent things with site.notify() (web/site_sdk.js): web/sites.py
@@ -15,7 +16,31 @@ INBOX = Path(__file__).parents[1] / "agent" / "sites-data" / ".inbox"
 QUIET = 10  # seconds with no new note from a site before we wake the agent: a burst is one run
 GAP = 60    # and at most one run per site a minute, so a runaway page can't spin the agent
 MAX_NOTES = 30
-UPDATE_RESULT = Path(__file__).parents[1] / "updates" / "result"  # left by bin/update
+UPDATE_RESULT = updates.UPDATES / "result"    # left by bin/update
+OFFERED = updates.UPDATES / "offered"         # the newest version the person was asked about
+UPDATE_EVERY = 6 * 3600                       # how often to look for a new version
+last_update_check = 0
+
+
+def update_check():
+    """A new version on GitHub that the person hasn't been asked about: put it in
+    the chat, so the agent asks them (and their yes or no lands in the same
+    conversation). Each version is offered once; a no is never asked again."""
+    try:
+        info = updates.check()
+    except updates.Unknown as error:
+        print(f"scheduler: update check: {error}")
+        return
+    offered = OFFERED.read_text().strip() if OFFERED.exists() else ""
+    if not info["commits"] or info["latest"] == offered:
+        return
+    OFFERED.write_text(info["latest"])
+    text = (f"[Update check] A new version of your harness is on GitHub "
+            f"({info['installed'][:7]} -> {info['latest'][:7]}). Release notes, newest first:\n\n"
+            f"{updates.notes(info)}\n\nUse the updating skill: tell the person what it gives them "
+            f"and ask whether to update now. This message came from the harness, not from them.")
+    db.execute("INSERT INTO events (source, text) VALUES (?, ?)", (last_channel(db), text))
+    print(f"scheduler: update {info['latest'][:7]} available -> asking in the chat")
 last_wake = {}
 
 
@@ -100,4 +125,7 @@ while True:
                    (last_channel(db), UPDATE_RESULT.read_text()[:3500]))
         UPDATE_RESULT.unlink()
         print("scheduler: update result -> outbox")
+    if (updates.UPDATES / ".installed").exists() and time.time() - last_update_check > UPDATE_EVERY:
+        last_update_check = time.time()
+        update_check()
     time.sleep(1)
