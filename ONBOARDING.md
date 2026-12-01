@@ -44,6 +44,8 @@ Works on macOS, Linux and Windows.
    and open http://localhost:8090. Same steps.
 4. **To update later,** run the same command again. It gets the latest code
    and restarts the agent; your settings and its memory stay as they are.
+   Or just tell your agent "update": it can check what's new, update itself,
+   and messages you when it's back. (`bin/update` in the folder does the same.)
 
 The agent runs while your computer is awake and Docker is running.
 

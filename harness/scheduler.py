@@ -7,7 +7,7 @@ import json
 import time
 from pathlib import Path
 
-from harness.db import connect, next_run
+from harness.db import connect, last_channel, next_run
 
 # Pages tell the agent things with site.notify() (web/site_sdk.js): web/sites.py
 # leaves one file per call in sites-data/.inbox/<site>/.
@@ -15,6 +15,7 @@ INBOX = Path(__file__).parents[1] / "agent" / "sites-data" / ".inbox"
 QUIET = 10  # seconds with no new note from a site before we wake the agent: a burst is one run
 GAP = 60    # and at most one run per site a minute, so a runaway page can't spin the agent
 MAX_NOTES = 30
+UPDATE_RESULT = Path(__file__).parents[1] / "updates" / "result"  # left by bin/update
 last_wake = {}
 
 
@@ -94,4 +95,9 @@ while True:
         for file in files:
             file.unlink(missing_ok=True)
         print(f"scheduler: {len(files)} note(s) from {site} -> inbox")
+    if UPDATE_RESULT.exists():  # an update the agent asked for has finished: tell the person
+        db.execute("INSERT INTO outbox (channel, text) VALUES (?, ?)",
+                   (last_channel(db), UPDATE_RESULT.read_text()[:3500]))
+        UPDATE_RESULT.unlink()
+        print("scheduler: update result -> outbox")
     time.sleep(1)

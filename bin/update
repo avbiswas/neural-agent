@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Update to the latest code on GitHub and restart. Your settings (.env), the
+# agent's workspace (agent/) and its memory are never touched.
+#
+#   bin/update              by hand (install.sh runs this too)
+#   bin/update --requested  run by the updater job (bin/install-updater) when
+#                           the agent asks: only if updates/requested exists.
+#                           The result goes to updates/result, which the
+#                           scheduler sends you as a chat message.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+# launchd and systemd start jobs with a bare PATH: add where Docker lives.
+export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin"
+mkdir -p updates
+
+if [ "${1:-}" = "--requested" ]; then
+  [ -f updates/requested ] || exit 0
+  mkdir updates/.lock 2>/dev/null || exit 0        # one update at a time
+  trap 'rmdir updates/.lock' EXIT
+  rm -f updates/requested
+  REQUESTED=1
+  exec >updates/last.log 2>&1
+fi
+
+# The result: printed, and for a requested update also left for the scheduler.
+finish() {
+  echo "$1"
+  if [ -n "${REQUESTED:-}" ]; then
+    printf '%s\n' "$1" >updates/.result.tmp && mv updates/.result.tmp updates/result
+  fi
+  exit "$2"
+}
+
+before=$(git rev-parse --short HEAD)
+if ! git fetch -q origin main; then
+  finish "✗ Update failed: couldn't reach GitHub." 1
+fi
+if ! { git checkout -q main 2>/dev/null && git merge -q --ff-only origin/main; }; then
+  finish "✗ Update failed: the code in $PWD has changes of its own (git status shows them)." 1
+fi
+after=$(git rev-parse --short HEAD)
+git rev-parse HEAD >updates/version   # what's installed: the agent compares it with GitHub
+
+if [ "$before" = "$after" ]; then
+  finish "Already up to date ($after)." 0
+fi
+changes=$(git log --format='  · %s' "$before..$after")
+echo "Updating $before → $after:"
+echo "$changes"
+if ! out=$(bin/restart 2>&1); then
+  echo "$out"
+  finish "✗ Updated the code to $after, but restarting failed:
+$(echo "$out" | tail -15)" 1
+fi
+finish "✓ Updated $before → $after:
+$changes" 0

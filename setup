@@ -69,6 +69,8 @@ fi
 docker compose run --rm -T setup --urls "https://$name" >/dev/null
 docker compose up -d >/dev/null 2>&1   # so the agent knows its addresses
 
+bin/install-updater || echo "(Skipped: the agent can't update itself here. Update with bin/update.)"
+
 cat <<DONE
 
 ✓ Your agent is running.
@@ -80,4 +82,5 @@ cat <<DONE
 
   Logs:   docker compose logs -f worker
   Stop:   docker compose down        Start again:  docker compose up -d
+  Update: bin/update  (or ask your agent to "update")
 DONE

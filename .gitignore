@@ -11,6 +11,7 @@ __pycache__/
 .env
 .envrc
 /secrets/
+/updates/
 data/
 *.db
 *.db-wal

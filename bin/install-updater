@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Let the agent update itself. The agent can't restart its own containers, so
+# this registers a small job with your computer that runs `bin/update
+# --requested` whenever updates/requested appears (the agent's request_update
+# tool writes it). That's all the job does. macOS: launchd. Linux: systemd.
+#
+#   bin/install-updater            (./setup and install.sh run it for you)
+#   bin/install-updater --remove
+set -euo pipefail
+cd "$(dirname "$0")/.."
+DIR=$PWD
+NAME=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null | tail -1)
+NAME=${NAME:-neural-agent}
+mkdir -p updates
+chmod 777 updates                    # the containers (uid 1000) write requests here
+git rev-parse HEAD >updates/version  # what's installed, for check_for_update
+
+case "$(uname)" in
+Darwin)
+  plist="$HOME/Library/LaunchAgents/dev.neural-agent.$NAME.update.plist"
+  launchctl bootout "gui/$(id -u)" "$plist" 2>/dev/null || true
+  if [ "${1:-}" = "--remove" ]; then rm -f "$plist" updates/.installed; echo "Updater removed."; exit 0; fi
+  mkdir -p "$(dirname "$plist")"
+  cat >"$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.neural-agent.$NAME.update</string>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$DIR/bin/update</string><string>--requested</string></array>
+  <key>WatchPaths</key><array><string>$DIR/updates</string></array>
+</dict></plist>
+EOF
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+  ;;
+Linux)
+  if [ ! -d /run/systemd/system ]; then
+    echo "No systemd here, so the agent can't update itself. Update by hand: bin/update"
+    exit 0
+  fi
+  if [ "$(id -u)" = 0 ]; then
+    units=/etc/systemd/system; ctl=(systemctl); target=multi-user.target
+  else
+    units=$HOME/.config/systemd/user; ctl=(systemctl --user); target=default.target
+    loginctl enable-linger "$USER" 2>/dev/null || true   # keep it running when you log out
+  fi
+  "${ctl[@]}" disable --now "$NAME-update.path" 2>/dev/null || true
+  if [ "${1:-}" = "--remove" ]; then
+    rm -f "$units/$NAME-update.path" "$units/$NAME-update.service" updates/.installed
+    "${ctl[@]}" daemon-reload; echo "Updater removed."; exit 0
+  fi
+  mkdir -p "$units"
+  cat >"$units/$NAME-update.path" <<EOF
+[Unit]
+Description=Update $NAME when the agent asks
+[Path]
+PathExists=$DIR/updates/requested
+[Install]
+WantedBy=$target
+EOF
+  cat >"$units/$NAME-update.service" <<EOF
+[Unit]
+Description=Update $NAME
+[Service]
+Type=oneshot
+ExecStart=$DIR/bin/update --requested
+TimeoutStartSec=30min
+EOF
+  "${ctl[@]}" daemon-reload
+  "${ctl[@]}" enable --now "$NAME-update.path"
+  ;;
+*)
+  echo "The agent can only update itself on macOS and Linux. Update by hand: bin/update"
+  exit 0
+  ;;
+esac
+touch updates/.installed   # tells the agent's request_update tool someone is listening
+echo "✓ The agent can now update itself when you ask (and check for updates)."
