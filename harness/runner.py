@@ -3,12 +3,15 @@ own container, with the workspace and the agent's home, and nothing else: no
 database, no Telegram token, no keys of yours.
 
 The worker connects, sends claude's arguments as one JSON line, and from then
-on the connection is claude's stdin and stdout.
+on the connection is claude's stdin and stdout. {"type": "close_stdin"} closes
+claude's stdin (the turn is over); hanging up cancels it, tools and all.
 
     uv run python -m harness.runner
 """
 import json
 import os
+import signal
+import socket
 import socketserver
 import subprocess
 import threading
@@ -24,14 +27,21 @@ class Run(socketserver.StreamRequestHandler):
         args = json.loads(self.rfile.readline())
         prepare_home()
         claude = subprocess.Popen(["claude", *args], cwd=WORKSPACE, env=agent_env(),
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  start_new_session=True)  # its own group, so we can kill its tools too
         print(f"runner: claude started (pid {claude.pid})")
 
-        def to_claude():  # worker -> claude, until the worker closes its side
+        def to_claude():  # worker -> claude
             for line in self.rfile:
-                claude.stdin.write(line)
-                claude.stdin.flush()
-            claude.stdin.close()
+                if json.loads(line).get("type") == "close_stdin":
+                    claude.stdin.close()
+                else:
+                    claude.stdin.write(line)
+                    claude.stdin.flush()
+            # The worker hung up. If claude is still going, that's a cancel
+            # (timeout): kill it and anything it started, even if it's silent.
+            if claude.poll() is None:
+                os.killpg(claude.pid, signal.SIGKILL)
         threading.Thread(target=to_claude, daemon=True).start()
 
         try:
@@ -40,6 +50,10 @@ class Run(socketserver.StreamRequestHandler):
         finally:
             claude.kill()  # the worker hung up (timeout) or claude finished: make sure it's gone
             print(f"runner: claude finished (exit {claude.wait()})")
+            try:  # hang up now: to_claude still holds the socket, so closing alone won't
+                self.request.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # the worker already did
 
 
 supervise()  # the sites' own servers (see backends.py)

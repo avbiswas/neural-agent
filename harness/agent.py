@@ -231,7 +231,10 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="sonnet",
                 send(text)
             last_check = time.time()
         if time.time() > deadline:
-            sock.close()  # the runner kills claude when we hang up
+            # Hang up, and the runner kills claude. shutdown() first: close()
+            # alone waits for the makefile() streams, so the runner never notices.
+            sock.shutdown(socket.SHUT_RDWR)
+            sock.close()
             raise RuntimeError("agent timed out")
         try:
             line = lines.get(timeout=0.2)
@@ -251,7 +254,8 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="sonnet",
             # The turn is over: closing stdin tells claude to exit. (A message
             # that slipped in just before this still gets its own result.)
             if stdin_open:
-                sock.shutdown(socket.SHUT_WR)  # = closing claude's stdin
+                stdin.write(json.dumps({"type": "close_stdin"}) + "\n")
+                stdin.flush()
                 stdin_open = False
 
     sock.close()
