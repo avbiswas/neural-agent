@@ -37,7 +37,7 @@ def page(ask):
         <input name="value" type="password" placeholder="value" autocomplete="off"></p>""" for n in ask)
     asked = f"""<form method="post"><input type="hidden" name="token" value="{FORM_TOKEN}">{keep}
         {asked}<button>Save</button> <small>(blank ones are skipped)</small></form>""" if ask else ""
-    return f"""<!doctype html><title>Secrets</title>
+    return rf"""<!doctype html><title>Secrets</title>
 <body style="font: 15px system-ui; max-width: 50em; margin: 3em auto">
 <h1>Secrets</h1>
 {f'<h2>Your agent asked for</h2>{asked}' if asked else ''}
