@@ -31,16 +31,50 @@ def page(ask):
         <td><form method="post"><input type="hidden" name="token" value="{FORM_TOKEN}">
             <input type="hidden" name="delete" value="{p.name}"><button>Delete</button></form></td></tr>"""
         for p in sorted(SECRETS.iterdir()))
-    asked = "".join(f"<p><b><code>{n}</code></b> {field(n, 'Save')}</p>" for n in ask if NAME.match(n))
+    ask = [n for n in ask if NAME.match(n)]
+    keep = f'<input type="hidden" name="ask" value="{",".join(ask)}">'
+    asked = "".join(f"""<p><b><code>{n}</code></b> <input type="hidden" name="name" value="{n}">
+        <input name="value" type="password" placeholder="value" autocomplete="off"></p>""" for n in ask)
+    asked = f"""<form method="post"><input type="hidden" name="token" value="{FORM_TOKEN}">{keep}
+        {asked}<button>Save</button> <small>(blank ones are skipped)</small></form>""" if ask else ""
     return f"""<!doctype html><title>Secrets</title>
 <body style="font: 15px system-ui; max-width: 50em; margin: 3em auto">
 <h1>Secrets</h1>
 {f'<h2>Your agent asked for</h2>{asked}' if asked else ''}
 <h2>Saved</h2><table cellpadding="6">{rows or '<tr><td>None yet.</td></tr>'}</table>
-<h2>Add one</h2>
-<form method="post"><input type="hidden" name="token" value="{FORM_TOKEN}">
-<input name="name" placeholder="NAME (e.g. MY_API_KEY)" pattern="[A-Z][A-Z0-9_]*">
-<input name="value" type="password" placeholder="value" autocomplete="off"> <button>Save</button></form>"""
+<h2>Add</h2>
+<textarea id="paste" rows="4" style="width:100%; font: 13px monospace"
+  placeholder="Paste a .env or .envrc here (NAME=value or export NAME=value)"></textarea>
+<form method="post"><input type="hidden" name="token" value="{FORM_TOKEN}">{keep}
+<div id="rows"></div>
+<button type="button" onclick="addRow()">+ Add row</button> <button>Save all</button></form>
+<script>
+const rows = document.getElementById("rows");
+function addRow(name = "", value = "") {{
+  const d = document.createElement("div");
+  d.innerHTML = `<input name="name" placeholder="NAME (e.g. MY_API_KEY)" pattern="[A-Z][A-Z0-9_]*">
+    <input name="value" type="password" placeholder="value" autocomplete="off">
+    <button type="button" onclick="this.parentNode.remove()">✕</button>`;
+  d.children[0].value = name; d.children[1].value = value;
+  rows.append(d);
+}}
+document.getElementById("paste").addEventListener("input", e => {{
+  const found = [];
+  for (const line of e.target.value.split(/\r?\n/)) {{
+    const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
+    if (!m) continue;
+    let v = m[2];
+    if (/^(["']).*\1$/.test(v)) v = v.slice(1, -1);   // strip matching quotes
+    else v = v.replace(/\s+#.*$/, "");                 // strip trailing comment
+    found.push([m[1].toUpperCase(), v]);
+  }}
+  if (!found.length) return;
+  rows.innerHTML = "";
+  found.forEach(([n, v]) => addRow(n, v));
+  e.target.value = "";
+}});
+addRow();
+</script>"""
 
 
 def field(name, label):
@@ -57,19 +91,22 @@ class Secrets(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
-        form = {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(length).decode()).items()}
-        if form.get("token") != FORM_TOKEN:
+        form = urllib.parse.parse_qs(self.rfile.read(length).decode(), keep_blank_values=True)
+        one = lambda k: form.get(k, [""])[0]
+        if one("token") != FORM_TOKEN:
             return self.reply("This form is out of date. Reload the page.", 403)
-        if NAME.match(form.get("delete", "")):
-            (SECRETS / form["delete"]).unlink(missing_ok=True)
-            print(f"secrets: deleted {form['delete']}")
-        elif NAME.match(form.get("name", "")) and form.get("value", "").strip():
-            path = SECRETS / form["name"]
-            path.write_text(form["value"].strip())
-            path.chmod(0o600)
-            print(f"secrets: saved {form['name']}")   # the name only, never the value
+        if NAME.match(one("delete")):
+            (SECRETS / one("delete")).unlink(missing_ok=True)
+            print(f"secrets: deleted {one('delete')}")
+        for name, value in zip(form.get("name", []), form.get("value", [])):
+            if NAME.match(name) and value.strip():
+                path = SECRETS / name
+                path.write_text(value.strip())
+                path.chmod(0o600)
+                print(f"secrets: saved {name}")   # the name only, never the value
+        ask = one("ask")
         self.send_response(303)                       # back to the list
-        self.send_header("Location", "/")
+        self.send_header("Location", "/?ask=" + urllib.parse.quote(ask) if ask else "/")
         self.end_headers()
 
     def reply(self, body, status=200):
