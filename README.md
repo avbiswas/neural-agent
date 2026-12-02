@@ -1,6 +1,6 @@
 # NeuralAgent
 
-A minimal always-on personal agent in Python, built to show how the pieces of an agent that lives on a server fit together: an inbox, timers, memory, permissions and an outbox, around Claude Code as the brain.
+A minimal always-on personal agent, built to show how the pieces of an agent that lives on a server fit together: an inbox, timers, memory, permissions and an outbox, around Claude Code as the brain.
 
 This is the repo for the Neural Breakdown video on building an always-on agent from scratch, based on Anthropic's "Building always-on agents". You can cycle through individual commits of this repo (`stage 1` to `stage 20`) and see how the full project came to life. The stages use a flat file layout, as built in the video; the last commits move the files into folders and add the docs.
 
@@ -8,14 +8,13 @@ This is the repo for the Neural Breakdown video on building an always-on agent f
 
 ## Features
 
-- Chat with it on Telegram (or the terminal): messages are batched, and you can steer a turn while it's running.
-- Remembers you: memory files it edits itself, a nightly "dream" that tidies them, and a searchable log of every conversation.
-- Wakes itself up: one-off follow-ups and cron schedules ("every morning at 8, send me the weather").
+- Chat with it on Telegram (or the terminal)
+- Remembers you: memory files it edits itself, a nightly "dream" for updates and improvement
+- Schedules, crons, and timers for "always-on" work
 - Private web pages on your Tailscale network, each with a chat button to ask about the page or change it.
-- Approvals: anything that writes to outside systems (`git push`, deploys...) asks you first, with Approve / Deny buttons.
+- Approvals: anything that writes to outside systems (`git push`, deploys...) asks you first, with Approve / Deny buttons on Telegram.
 - Secrets: a private page for your API keys; the agent uses them one command at a time, and never sees the values in its output.
-- Sonnet for everyday chat, handing heavy work (research, coding, sites) to an Opus subagent. Timers pick their model.
-- Send it photos, PDFs and files.
+- Sonnet for everyday chat, handing heavy work (research, coding, sites) to an Opus subagent (feel free to configure this)
 - Backed up to two private GitHub repos through a GitHub App you own: its workspace (reviewed and committed hourly by the agent) and your conversations.
 - Isolated: the agent runs in its own container with only the Claude login and the keys you give it. Nothing is published to the internet.
 
@@ -29,7 +28,7 @@ This is the repo for the Neural Breakdown video on building an always-on agent f
                                        outbox ──> Telegram / terminal
 ```
 
-Every message, timer and command becomes a row in the inbox. The worker picks it up, runs the agent in its own container, and puts the reply in the outbox for the channel to deliver. The agent talks back to the harness through an MCP server: to message you mid-task, set timers, or ask for approval.
+We follow a simple "inbox" and "outbox" approach for inputting prompts into the harness, and outputting responses back to you.
 
 ## Layout
 
