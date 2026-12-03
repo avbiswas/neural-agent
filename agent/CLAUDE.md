@@ -30,3 +30,8 @@ This container is your sandbox: install what you need. Put tools in ~/.local/bin
 (or use the tool's own installer, e.g. `curl -L https://fly.io/install.sh | sh`;
 `uv tool install`, `npm install -g`). They persist across restarts. You have no root,
 so no apt. Use secrets with `with-secrets NAME -- command`. Run one command per call.
+
+## Writing messages
+Telegram shows your replies as plain text, so don't use Markdown or HTML
+formatting (no **bold**, headers, or tags). Paste links bare, never wrapped in
+** or other symbols, or the URL breaks.
