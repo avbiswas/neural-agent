@@ -88,7 +88,10 @@ def receive():
             offset = update["update_id"] + 1
             OFFSET_FILE.write_text(str(offset))  # "seen", even if we crash below
             if "callback_query" in update:  # someone pressed Approve / Deny
-                answer(db, update["callback_query"])
+                try:
+                    answer(db, update["callback_query"])
+                except Exception as error:
+                    print(f"telegram: approval answer failed ({error})")
                 continue
             message = update.get("message")
             if not message:
@@ -113,8 +116,12 @@ def receive():
             db.execute("INSERT INTO events (source, text) VALUES ('telegram', ?)", (text,))
             print(f"telegram: in  {text!r}")
             # 👀 = "got it". The reply comes later, through the outbox.
-            call("setMessageReaction", chat_id=chat_id, message_id=message["message_id"],
-                 reaction=[{"type": "emoji", "emoji": "👀"}])
+            # Only cosmetic: if it fails, log it and keep listening.
+            try:
+                call("setMessageReaction", chat_id=chat_id, message_id=message["message_id"],
+                     reaction=[{"type": "emoji", "emoji": "👀"}])
+            except Exception as error:
+                print(f"telegram: reaction failed ({error})")
 
 
 def answer(db, press):
