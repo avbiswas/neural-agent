@@ -223,14 +223,16 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="sonnet",
 
     send(prompt)
     # 30 minutes: enough for a long task handed to Opus (see agent/.claude/agents).
-    results, last_check, deadline, stdin_open = [], 0, time.time() + 1800, True
+    # Monotonic, not the wall clock: time the computer spends asleep doesn't
+    # count, so a run that was going when it slept isn't killed on waking.
+    results, last_check, deadline, stdin_open = [], 0, time.monotonic() + 1800, True
     context_tokens = 0  # size of the conversation at the latest model call
     while True:
         if stdin_open and time.time() - last_check >= 1:
             for text in more_messages():
                 send(text)
             last_check = time.time()
-        if time.time() > deadline:
+        if time.monotonic() > deadline:
             # Hang up, and the runner kills claude. shutdown() first: close()
             # alone waits for the makefile() streams, so the runner never notices.
             sock.shutdown(socket.SHUT_RDWR)

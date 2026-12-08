@@ -2,7 +2,7 @@ import threading
 import time
 from datetime import datetime
 
-from harness.db import connect
+from harness.db import connect, last_channel
 from harness.agent import run_agent
 from harness.commit import commit
 from harness.dream import dream
@@ -187,6 +187,9 @@ def run_turn(event, events, prompt):
     except Exception as error:
         if not chat:
             flag_background_messages(event, sent, outbox_before)
+        if event["source"] == "timer":  # a schedule that broke must not fail silently
+            db.execute("INSERT INTO outbox (channel, text) VALUES (?, ?)",
+                       (last_channel(db), f"A scheduled task didn't finish ({error}):\n{event['text'][:300]}"))
         db.executemany("UPDATE events SET status = 'failed', reply = ? WHERE id = ?",
                        [(str(error), e["id"]) for e in events])
         print(f"worker: {' '.join(f'#{e[0]}' for e in events)} processing -> failed    {error}")

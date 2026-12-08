@@ -67,7 +67,7 @@ def last_channel(db):
 
 def connect():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(DB_PATH, isolation_level=None)  # autocommit
+    db = sqlite3.connect(DB_PATH, isolation_level=None, timeout=60)  # autocommit; wait out a busy writer
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")  # readers don't block the writer
     db.executescript(SCHEMA)
