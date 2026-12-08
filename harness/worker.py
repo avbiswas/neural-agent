@@ -1,10 +1,11 @@
 import time
+from datetime import datetime
 
 from harness.db import connect
 from harness.agent import run_agent
 from harness.commit import commit
 from harness.dream import dream
-from harness.history import backup as backup_history, log
+from harness.history import backup as backup_history, log, log_sent
 
 db = connect()
 
@@ -58,6 +59,20 @@ def recent_chat(before_id, pairs=3):
                         for texts, reply in exchanges[-pairs:])
 
 
+def timer_messages_notice():
+    """A short note for the chat about messages timers sent since its last turn,
+    without their full text: the agent looks them up in history/ if the person
+    refers to one. Goes in the new user message, so the cached prefix is kept."""
+    rows = db.execute("SELECT text, created_at FROM outbox WHERE in_chat = 0 ORDER BY id").fetchall()
+    if not rows:
+        return ""
+    lines = [f"- {datetime.fromisoformat(r['created_at'] + '+00:00').astimezone():%H:%M}: "
+             f"{' '.join(r['text'].split())[:80]}" for r in rows]
+    return ("[Since your last turn, scheduled jobs sent the person these messages (first line only). "
+            "Full text is in history/ under \"sent by a scheduled job\". If they refer to one, "
+            "read it there before answering.]\n" + "\n".join(lines) + "\n\n")
+
+
 def reply_to(events, text):
     """Mark events done and put the reply in the outbox, addressed to the channel
     the message came from. Channel processes (channels/) deliver it."""
@@ -66,6 +81,16 @@ def reply_to(events, text):
     if events[0]["source"] in USER_SOURCES:
         db.execute("INSERT INTO outbox (channel, text) VALUES (?, ?)",
                    (events[0]["source"], text))
+
+def mark_timer_messages(event, outbox_before):
+    """After a timer run: whatever it sent (only one event runs at a time, so
+    every new outbox row is its) gets logged and flagged for the chat."""
+    if event["source"] != "timer":
+        return
+    sent = db.execute("UPDATE outbox SET in_chat = 0 WHERE id > ? RETURNING text",
+                      (outbox_before,)).fetchall()
+    for row in sent:
+        log_sent(event["text"], row["text"])
 
 # Crash recovery: anything a dead worker left 'processing' goes back in the queue.
 recovered = db.execute("UPDATE events SET status = 'pending' WHERE status = 'processing'").rowcount
@@ -162,16 +187,25 @@ while True:
             why += f", with the last {history.count('Person: ')} exchanges"
     else:
         session_id, why = None, "new (timer runs get their own session)"
+    notice = timer_messages_notice() if event["source"] in USER_SOURCES else ""
+    if notice:
+        prompt = notice + ("" if prompt.startswith("[Earlier") else "[New message]\n\n") + prompt
+        why += ", with a notice of timer messages"
+    outbox_before = db.execute("SELECT coalesce(max(id), 0) FROM outbox").fetchone()[0]
     print(f"        session: {why}, model: {event['model'] or 'sonnet'}")
     try:
         # The chat is one Sonnet session (it hands heavy work to Opus itself);
         # a timer runs on the model it was set with.
         result = run_agent(prompt, session_id, more_messages, model=event["model"] or "sonnet")
     except Exception as error:
+        mark_timer_messages(event, outbox_before)
         db.executemany("UPDATE events SET status = 'failed', reply = ? WHERE id = ?",
                        [(str(error), e["id"]) for e in events])
         print(f"worker: {' '.join(f'#{e[0]}' for e in events)} processing -> failed    {error}")
         continue
+    mark_timer_messages(event, outbox_before)
+    if notice:  # the chat has been told about them now
+        db.execute("UPDATE outbox SET in_chat = 1 WHERE in_chat = 0")
     reply = result["text"]
     ids = " ".join(f"#{e['id']}" for e in events)
 

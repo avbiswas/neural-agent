@@ -35,6 +35,16 @@ def log(where, message, reply):
         file.write(mask(entry))
 
 
+def log_sent(job, text):
+    """A message a scheduled job sent the person (send_message from a timer run).
+    The chat never saw it, so it's logged here for the agent to look up."""
+    now = datetime.now()
+    HISTORY.mkdir(parents=True, exist_ok=True)
+    entry = f"\n## {now:%H:%M} · sent by a scheduled job\n\n**Job:** {job[:300]}\n\n**Agent:** {text}\n"
+    with open(HISTORY / f"{now:%Y-%m-%d}.md", "a") as file:
+        file.write(mask(entry))
+
+
 def backup():
     """Commit the log and push it to the -history repo. Says how it went."""
     git = lambda *args: subprocess.run(["git", "-C", str(HISTORY), *args], capture_output=True, text=True)

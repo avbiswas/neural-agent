@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     channel    TEXT NOT NULL,                 -- where it goes: 'cli', later 'telegram'
     text       TEXT NOT NULL,
     status     TEXT NOT NULL DEFAULT 'pending',  -- pending -> sent
+    in_chat    INTEGER NOT NULL DEFAULT 1,    -- 0: a timer sent it and the chat hasn't been told yet
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS timers (
@@ -71,7 +72,8 @@ def connect():
     db.execute("PRAGMA journal_mode=WAL")  # readers don't block the writer
     db.executescript(SCHEMA)
     # Columns added after the first release: add them to an older database.
-    for table, column in [("events", "model TEXT"), ("timers", "model TEXT NOT NULL DEFAULT 'sonnet'")]:
+    for table, column in [("events", "model TEXT"), ("timers", "model TEXT NOT NULL DEFAULT 'sonnet'"),
+                          ("outbox", "in_chat INTEGER NOT NULL DEFAULT 1")]:
         try:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         except sqlite3.OperationalError:
