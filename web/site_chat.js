@@ -19,10 +19,12 @@
       font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;color:var(--fg)}
   @media (prefers-color-scheme:dark){#sc{--bg:#17181c;--fg:#e8e9ed;--muted:#9ca3af;--line:#2c2e35;--me:#4f46e5;--me-fg:#fff;--bot:#24262d;--accent:#818cf8}}
   #sc *{box-sizing:border-box}
-  #sc-btn{position:fixed;right:18px;bottom:18px;z-index:2147483000;display:flex;align-items:center;gap:8px;border:0;
+  #sc{position:fixed;left:0;top:0;width:100%;height:100%;z-index:2147483000;pointer-events:none;transform-origin:0 0}
+  #sc-btn,#sc-panel{pointer-events:auto}
+  #sc-btn{position:absolute;right:18px;bottom:18px;z-index:2147483000;display:flex;align-items:center;gap:8px;border:0;
       border-radius:999px;padding:12px 18px;background:var(--me);color:var(--me-fg);font:600 14px inherit;font-family:inherit;
       box-shadow:0 6px 20px rgba(0,0,0,.25);cursor:pointer}
-  #sc-panel{position:fixed;right:18px;bottom:18px;z-index:2147483001;width:400px;height:min(620px,calc(100vh - 36px));
+  #sc-panel{position:absolute;right:18px;bottom:18px;z-index:2147483001;width:min(400px,calc(100% - 36px));height:min(620px,calc(100% - 36px));
       display:none;flex-direction:column;background:var(--bg);border:1px solid var(--line);border-radius:18px;
       box-shadow:0 18px 50px rgba(0,0,0,.3);overflow:hidden}
   #sc.open #sc-panel{display:flex} #sc.open #sc-btn{display:none}
@@ -65,7 +67,28 @@
       <form id="sc-form"><textarea id="sc-in" rows="1" placeholder="Ask about this page, or ask for a change…"></textarea>
         <button id="sc-send" title="Send">↑</button></form>
     </div>`;
-  document.body.appendChild(root);
+  // On <html>, not <body>: a transform or filter on the page's body would
+  // otherwise pin us to the body instead of the screen.
+  document.documentElement.appendChild(root);
+
+  // position:fixed follows the layout viewport, but when you pinch-zoom (or the
+  // page is wider than the screen) you see only part of it: the visual viewport.
+  // Keep the layer on exactly that part, scaled back to normal size, so the
+  // button stays in the corner of the screen and doesn't grow with the zoom.
+  const vv = window.visualViewport;
+  if (vv) {
+    let queued = false;
+    const pin = () => {
+      queued = false;
+      root.style.width = vv.width * vv.scale + "px";
+      root.style.height = vv.height * vv.scale + "px";
+      root.style.transform = `translate(${vv.offsetLeft}px,${vv.offsetTop}px) scale(${1 / vv.scale})`;
+    };
+    const later = () => { if (!queued) { queued = true; requestAnimationFrame(pin); } };
+    vv.addEventListener("resize", later); vv.addEventListener("scroll", later);
+    window.addEventListener("scroll", later);
+    pin();
+  }
   const $ = (id) => root.querySelector("#" + id);
   const log = $("sc-log"), input = $("sc-in"), send = $("sc-send"), model = $("sc-model");
   $("sc-title").textContent = document.title || "This page";
