@@ -1,6 +1,6 @@
 """The conversation log: every message you send and the agent's reply, one
 markdown file a day in history/. The harness writes it and backs it up to its
-own GitHub repo (<you>/agent-history) every hour. The agent can read it (it
+own GitHub repo (agent-history, or the name you chose) every hour. The agent can read it (it
 greps it to recall older conversations) but never change it.
 
 Only the messages, never tool calls. Any saved secret is masked first.
@@ -45,14 +45,23 @@ def log_sent(job, text, by="a scheduled job"):
         file.write(mask(entry))
 
 
-def backup():
-    """Commit the log and push it to the -history repo. Says how it went."""
-    git = lambda *args: subprocess.run(["git", "-C", str(HISTORY), *args], capture_output=True, text=True)
+def git(*args):
+    return subprocess.run(["git", "--git-dir", str(HISTORY / ".git"), "--work-tree", str(HISTORY), *args],
+                          capture_output=True, text=True)
+
+
+def prepare_repo():
+    """Create the log's repo the first time."""
     HISTORY.mkdir(parents=True, exist_ok=True)
     if not (HISTORY / ".git").exists():
         git("init", "-q", "-b", "main")
         git("config", "user.name", "harness")
         git("config", "user.email", "harness@localhost")
+
+
+def backup():
+    """Commit the log and push it to its repo. Says how it went."""
+    prepare_repo()
     git("add", "-A")
     if git("diff", "--cached", "--quiet").returncode:  # something new
         git("commit", "-q", "-m", f"Conversations up to {datetime.now():%Y-%m-%d %H:%M}")
@@ -63,5 +72,5 @@ def backup():
         return "not backed up (GitHub isn't connected: see github.py)"
     _, repo = github.pick_repos(app)
     if not repo:
-        return "not backed up (no repo ending in -history or -chats: see ONBOARDING.md)"
+        return "not backed up (which repo is the chat log? run ./setup)"
     return github.push(app, HISTORY / ".git", repo)

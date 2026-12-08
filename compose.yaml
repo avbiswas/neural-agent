@@ -142,6 +142,10 @@ services:
     volumes:
       - harness-data:/app/data    # the GitHub app's key goes here
       - .:/project
+      # Where a restore from GitHub backups goes (onboarding/restore.py).
+      - ./agent:/app/agent
+      - workspace-git:/app/data/workspace.git
+      - chat-history:/app/agent/history
 
 volumes:
   harness-data:

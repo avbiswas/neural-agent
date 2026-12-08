@@ -19,6 +19,7 @@ import urllib.request
 from pathlib import Path
 
 from harness import github
+from onboarding import restore
 
 PROJECT = Path("/project")       # the folder with compose.yaml, mounted in by ./setup
 ENV = PROJECT / ".env"
@@ -102,6 +103,18 @@ def check_tailscale(key):
     return key.startswith("tskey-auth-")
 
 
+def repo_choices(app):
+    """The repos the app can use, each with its latest backup's date (None:
+    empty), and a first guess at (workspace repo, chat-log repo)."""
+    names = github.installed(app)
+    repos = [{"name": name, "backup": restore.last_backup(app, name)} for name in names]
+    return repos, github.guess_repos(names, (app.get("backup_repo"), app.get("history_repo")))
+
+
+def valid_choice(app, workspace, history):
+    return workspace != history and {workspace, history} <= set(github.installed(app))
+
+
 def prepare_folders():
     """On a server everything belongs to root, but the agent's services run as
     an ordinary user (uid 1000): give it its own folders."""
@@ -128,6 +141,74 @@ def keep(name, current):
 
 def step(number, title):
     print(f"\n── {number}/5  {title} " + "─" * (50 - len(title)))
+
+
+EXISTING_APP_HELP = (
+    "On GitHub, open your app's settings (https://github.com/settings/apps, then Edit).\n"
+    "Copy its Client ID. Under Private keys, click Generate a private key: a .pem file downloads.\n"
+    "Once your agent runs here, delete the old server's key on that same page.")
+
+
+def existing_app():
+    """Connect the GitHub app you already have: its Client ID and a new key."""
+    print(EXISTING_APP_HELP)
+    while True:
+        client_id = ask("Client ID")
+        print("Paste the whole .pem file (open it in a text editor), then press Enter:")
+        lines = []
+        while not lines or "-----END" not in lines[-1]:
+            lines.append(input())
+        problem = github.connect_existing(client_id, "\n".join(lines))
+        if not problem:
+            print("✓ GitHub connected.")
+            return
+        print("✗ " + problem)
+
+
+def pick(question, repos, default):
+    """One repo out of the list: by number (or name)."""
+    for number, repo in enumerate(repos, 1):
+        print(f"  {number}. {repo['name']}  ({'backup from ' + repo['backup'] if repo['backup'] else 'empty'})")
+    names = [repo["name"] for repo in repos]
+    while True:
+        answer = ask(question, str(names.index(default) + 1) if default in names else "")
+        if answer.isdigit() and 1 <= int(answer) <= len(names):
+            return names[int(answer) - 1]
+        if answer in names:
+            return answer
+        print("✗ Pick a number from the list.")
+
+
+def choose_repos(tz):
+    """Which repo is which, then a restore if they hold backups."""
+    app = github.load_app()
+    while True:
+        repos, (workspace, history) = repo_choices(app)
+        if len(repos) >= 2:
+            break
+        print(f"The app can use {len(repos)} repo{'s' if len(repos) != 1 else ''}, and backups need two. Create any\n"
+              f"that are new (empty, private), then add them to the app at {github.repos_settings(app)}")
+        if ask("Press Enter when done, or type s to skip GitHub for now", "").lower().startswith("s"):
+            return
+    print("\nWhere should the agent's files and memory go? Its notes, pages, scripts and schedules.\n"
+          "Pick an empty repo for a fresh start, or the one your agent already uses to bring it back.")
+    workspace = pick("Repo for files and memory", repos, workspace)
+    print("\nWhere should your conversations go? The chat log, one file a day.\n"
+          "Pick an empty repo, or the one your agent already uses to bring your chats back.")
+    history = pick("Repo for conversations", [r for r in repos if r["name"] != workspace], history)
+    github.set_repos(workspace, history)
+    print(f"✓ Files and memory back up to {workspace}, conversations to {history}.")
+    kinds = []
+    for kind, date in restore.found(app).items():
+        what = "the agent's files and memory" if kind == "workspace" else "your conversations"
+        if ask(f"{workspace if kind == 'workspace' else history} has {what} from {date}. Restore them here? (Y/n)",
+               "y").lower().startswith("y"):
+            kinds.append(kind)
+        else:
+            print("  Then backups can't go there (GitHub refuses to overwrite them). Run ./setup again and pick an empty repo.")
+    if kinds:
+        print("Restoring...")
+        print("\n".join(restore.restore(app, tz, kinds)))
 
 
 def cli():
@@ -189,12 +270,18 @@ def cli():
         new["TS_AUTHKEY"] = key
 
     step(5, "GitHub backups")
-    if github.load_app() and ask("GitHub is already connected. Keep it? (Y/n)", "y").lower().startswith("y"):
-        pass
-    elif ask("Back up your agent to GitHub? You can do it later. (Y/n)", "y").lower().startswith("y"):
-        print(f"Open {github.SETUP_URL}/github in your browser and follow the page.\n" + TUNNEL_HINT)
-        github.serve()  # returns once the app is installed
-        print("✓ GitHub connected.")
+    connected = github.load_app() and ask("GitHub is already connected. Keep it? (Y/n)", "y").lower().startswith("y")
+    if connected or ask("Back up your agent to GitHub? You can do it later. (Y/n)", "y").lower().startswith("y"):
+        if not connected:
+            print("Your agent backs up to two private GitHub repos: one for its files and memory\n"
+                  "(notes, pages, scripts, schedules), one for your conversations.")
+            if ask("Moving your agent here, with the GitHub app it already has? (y/N)", "n").lower().startswith("y"):
+                existing_app()
+            else:
+                print(f"Open {github.SETUP_URL}/github in your browser and follow the page.\n" + TUNNEL_HINT)
+                github.serve()  # returns once the app is installed
+                print("✓ GitHub connected.")
+        choose_repos(new.get("TZ") or env.get("TZ"))
 
     write_env(new)
     prepare_folders()
@@ -217,10 +304,11 @@ class Wizard(github.Setup):  # the GitHub app pages (/github, /created, /install
                      "tz": env.get("TZ") or os.environ.get("HOST_TZ", ""),
                      "tailscale": bool(env.get("TS_AUTHKEY")),
                      "github": bool(github.load_app())}
-            page = PAGE.replace("/*STATE*/{}", json.dumps(state)).replace("<!--APP_FORM-->", github.APP_FORM)
+            page = (PAGE.replace("/*STATE*/{}", json.dumps(state))
+                    .replace("<!--REPOS_HELP-->", github.REPOS_HELP).replace("<!--APP_FORM-->", github.APP_FORM))
             return self.reply(200, page)
         if self.path == "/github/status":  # the page asks when you come back from GitHub's tab
-            return self.reply(200, json.dumps({"ok": bool(github.load_app())}))
+            return self.reply(200, json.dumps(github_status()))
         super().do_GET()
 
     def do_POST(self):
@@ -247,7 +335,17 @@ class Wizard(github.Setup):  # the GitHub app pages (/github, /created, /install
             ok = check_tailscale(value)
             self.pending["TS_AUTHKEY"] = value if ok else None
             answer = {"ok": ok}
+        elif self.path == "/check/app":  # an app you already have
+            problem = github.connect_existing(body.get("client_id", ""), body.get("pem", ""))
+            answer = {"ok": not problem, "error": problem}
+        elif self.path == "/check/repos":  # which is which: what a restore would bring back
+            answer = github_status((body.get("workspace"), body.get("history")))
         elif self.path == "/finish":
+            app = github.load_app()
+            if app and valid_choice(app, body.get("workspace"), body.get("history")):
+                github.set_repos(body["workspace"], body["history"])
+            if body.get("restore") and app:
+                print("\n".join(restore.restore(app, self.pending.get("TZ") or read_env().get("TZ"), body["restore"])))
             write_env(self.pending)
             prepare_folders()
             answer = {"ok": True}
@@ -265,6 +363,20 @@ class Wizard(github.Setup):  # the GitHub app pages (/github, /created, /install
 
     def log_message(self, *args):
         pass  # keep the terminal quiet
+
+
+def github_status(choice=None):
+    """Connected? The repos the app can use, which is which (this choice, or
+    a guess), and the backups a restore would bring back."""
+    app = github.load_app()
+    if not app:
+        return {"ok": False}
+    repos, guess = repo_choices(app)
+    workspace, history = choice or guess
+    pair = workspace and history and workspace != history
+    return {"ok": True, "settings": github.repos_settings(app), "repos": repos,
+            "workspace": workspace, "history": history,
+            "backups": restore.found(app, (workspace, history)) if pair else {}}
 
 
 def web():

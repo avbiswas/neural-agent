@@ -91,13 +91,22 @@ Each answer is checked right away, so a typo can't slip through.
      key only once, so copy the whole thing (it starts with `tskey-auth-`)
      before closing that window.
 5. **GitHub backups** (optional, you can skip and run `./setup` again later):
-   - Create two **private, empty** repos (don't tick "Add a README"):
-     `agent-workspace` (the agent's files) and `agent-history` (your
-     conversations). Setup's page has links that fill in the form for you.
+   - Your agent backs up to two **private** repos: one for its files and
+     memory, one for your conversations. Starting fresh? Create two empty
+     ones (don't tick "Add a README"), say `agent-workspace` and
+     `agent-history`; setup's page has links that fill in the form.
    - Click **Create GitHub App** on setup's page. GitHub shows the app with
      everything filled in: click **Create GitHub App**.
    - GitHub asks where to install it: choose **Only select repositories**
      and pick exactly those two repos. Click **Install**.
+   - Back in setup, say which repo is which: one question for the files and
+     memory, one for the conversations.
+   - **Moving your agent to a new server?** Use the GitHub app it already
+     has ("Moving your agent here?" on setup's page): give its Client ID and
+     a new private key from its settings page. Then pick the repos it backs
+     up to, and setup offers to restore its memory, files, schedules and
+     conversations. (Not in the backups: one-off timers, files you sent, and
+     saved secrets.) Afterwards, delete the old server's key on GitHub.
 
    The app can read and write code in those two repos only. It can't see
    your other repos, create or delete repos, or rewrite history.

@@ -6,13 +6,27 @@ GitHub as a backup.
     uv run python -m harness.commit     # by hand
     /commit                   # from chat; also runs hourly (see scheduler.py)
 """
+import json
 import os
 import subprocess
 
 from harness import github
 from harness.agent import ROOT, WORKSPACE, WORKSPACE_GIT, run_agent
+from harness.db import connect
 
 BACKUP_GIT = ROOT / "data" / "workspace-backup.git"  # the harness's own copy, which it pushes
+SCHEDULES = WORKSPACE / "schedules.json"            # a copy of the schedules, for the backup
+
+
+def save_schedules():
+    """Copy the schedules (repeating timers) into the workspace, so they're
+    backed up with it and a restore brings them back (onboarding/restore.py).
+    One-off timers are left out: they're over soon anyway."""
+    rows = connect().execute("SELECT cron, prompt, model FROM timers "
+                             "WHERE cron IS NOT NULL AND status = 'pending' ORDER BY id").fetchall()
+    text = json.dumps([dict(row) for row in rows], indent=2, ensure_ascii=False) + "\n"
+    if not SCHEDULES.exists() or SCHEDULES.read_text() != text:
+        SCHEDULES.write_text(text)
 
 
 def has_changes():
@@ -47,12 +61,13 @@ def push():
         return "nothing to back up yet"
     workspace, _ = github.pick_repos(app)
     if not workspace:
-        return "not backed up (which repo is the workspace? see ONBOARDING.md)"
+        return "not backed up (which repo is the workspace? run ./setup)"
     return github.push(app, BACKUP_GIT, workspace)
 
 
 def commit():
     """Commit if anything changed, then push. Returns (agent result or None, backup status)."""
+    save_schedules()
     # A fresh session: it only needs the diff, not any conversation.
     result = run_agent("Time to commit. Use the committing skill to review what changed "
                        "in the workspace and commit it.") if has_changes() else None

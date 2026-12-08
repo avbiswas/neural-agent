@@ -21,7 +21,13 @@
   .msg { margin-top:8px; font-size:14px } .msg.ok { color:var(--ok) } .msg.bad { color:var(--bad) }
   .already { color:var(--ok); font-size:14px } code { font-size:.92em; background:var(--line); padding:1px 5px; border-radius:5px }
   #finish { width:100%; padding:14px; font-size:16px; margin-top:8px }
-  .gh form { display:inline } .done-all { text-align:center; padding:40px 0 } .done-all h1 { font-size:30px }
+  .gh form { display:inline } .gh ul { margin:6px 0; padding-left:20px }
+  #gh-existing { margin-top:14px } summary { cursor:pointer; color:var(--accent) }
+  textarea { flex:1; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--fg); font:12px ui-monospace,monospace }
+  .ask { border-top:1px solid var(--line); margin-top:14px; padding-top:12px } .ask h3 { margin:0 0 2px; font-size:15px }
+  .ask select { width:100%; margin-top:6px } .restore input { flex:none; width:auto }
+  select { padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--fg); font:inherit }
+  .hint { color:var(--muted); font-size:14px } .done-all { text-align:center; padding:40px 0 } .done-all h1 { font-size:30px }
 </style></head>
 <body><main id="app">
 <h1>Set up your agent</h1>
@@ -58,13 +64,38 @@
   <div class="msg"></div></section>
 
 <section class="step gh" id="s-github"><h2><span class="num"><span>5</span></span>GitHub backups <small style="color:var(--muted);font-weight:400">(optional)</small></h2>
-  <p class="already" hidden>Connected.</p>
-  <div id="gh-todo"><ol>
-    <li>Create two empty private repos (no README):
-      <a href="https://github.com/new?name=agent-workspace&visibility=private" target="_blank">agent-workspace</a> for the agent's files, and
-      <a href="https://github.com/new?name=agent-history&visibility=private" target="_blank">agent-history</a> for your conversations.</li>
-    <li>Create a private GitHub App for your agent. When GitHub asks which repos it may use, pick <b>Only select repositories</b> and those two.</li></ol>
-  <!--APP_FORM--></div></section>
+  <div id="gh-todo"><!--REPOS_HELP--><!--APP_FORM-->
+    <details id="gh-existing"><summary>Moving your agent here? Use the GitHub app it already has</summary>
+      <ol><li>On GitHub, open <a href="https://github.com/settings/apps" target="_blank">your apps</a>, then <b>Edit</b> next to your agent's app.</li>
+          <li>Copy its <b>Client ID</b> into the first box.</li>
+          <li>Under <b>Private keys</b>, click <b>Generate a private key</b>. A <code>.pem</code> file downloads: choose it below.</li></ol>
+      <div class="row"><input id="app-client" placeholder="Client ID (Iv23li…)" autocomplete="off"></div>
+      <div class="row"><input type="file" id="app-file" accept=".pem"></div>
+      <div class="row"><textarea id="app-pem" rows="3" placeholder="…or paste the key: -----BEGIN RSA PRIVATE KEY-----…"></textarea></div>
+      <div class="row"><button id="app-connect">Connect</button></div>
+      <div class="msg" id="app-msg"></div>
+      <p class="hint">Once your agent runs here, delete the old server's key on that same page.</p>
+    </details></div>
+  <div id="gh-pick" hidden>
+    <p class="already">✓ Connected. Two questions left.</p>
+    <div class="ask" data-kind="workspace">
+      <h3>Where should the agent's files and memory go?</h3>
+      <p class="hint">Its notes, pages, scripts and schedules. Pick an empty repo for a fresh start,
+        or the one your agent already uses to bring it back.</p>
+      <select id="repo-workspace"></select>
+      <p class="restore" hidden><label><input type="checkbox" checked> <span></span></label></p>
+    </div>
+    <div class="ask" data-kind="history">
+      <h3>Where should your conversations go?</h3>
+      <p class="hint">The chat log, one file a day. Pick an empty repo, or the one your agent
+        already uses to bring your chats back.</p>
+      <select id="repo-history"></select>
+      <p class="restore" hidden><label><input type="checkbox" checked> <span></span></label></p>
+    </div>
+    <div class="msg" id="repos-msg"></div>
+    <p class="hint">A repo missing? Create it on GitHub if it's new (empty, private), then
+      <a id="gh-settings" target="_blank">give it to the app</a>. It shows up here when you come back.</p>
+  </div></section>
 
 <button id="finish" disabled>Finish and start my agent</button>
 <p class="msg" style="text-align:center;color:var(--muted)">Steps 1 to 4 are needed. You can come back for GitHub later.</p>
@@ -79,19 +110,61 @@ function mark() {
     document.getElementById("s-" + id).classList.toggle("done", !!ok);
   document.getElementById("finish").disabled = !(done.claude && done.telegram && done.chat && done.tz && done.tailscale);
 }
-for (const id of ["claude", "telegram", "tailscale", "github"])
+for (const id of ["claude", "telegram", "tailscale"])
   if (state[id]) document.querySelector(`#s-${id} .already`).hidden = false;
-if (state.github) document.getElementById("gh-todo").hidden = true;
-// GitHub opens in its own tab: when you come back here, see whether it's connected.
-window.addEventListener("focus", async () => {
-  if (state.github) return;
-  try { state.github = (await (await fetch("/github/status")).json()).ok; } catch (error) { return; }
-  if (state.github) {
-    document.getElementById("gh-todo").hidden = true;
-    document.querySelector("#s-github .already").hidden = false;
-    mark();
+
+// The backup repos: which is which, out of the ones the app can use, and any backups to restore.
+const picks = {workspace: document.getElementById("repo-workspace"), history: document.getElementById("repo-history")};
+function showGithub(status) {
+  state.github = status.ok;
+  if (!status.ok) return;
+  document.getElementById("gh-todo").hidden = true;
+  document.getElementById("gh-pick").hidden = false;
+  document.getElementById("gh-settings").href = status.settings;
+  for (const [kind, select] of Object.entries(picks)) {
+    select.innerHTML = `<option value="">Choose a repo…</option>` + status.repos.map(repo =>
+      `<option value="${repo.name}">${repo.name} · ${repo.backup ? "backup from " + repo.backup : "empty"}</option>`).join("");
+    select.value = status[kind] || "";
   }
-});
+  const msg = document.getElementById("repos-msg");
+  if (status.repos.length < 2) { msg.className = "msg bad"; msg.textContent = "✗ The app can use fewer than two repos. Give it two (link below)."; }
+  else if (status.workspace && status.workspace === status.history) { msg.className = "msg bad"; msg.textContent = "✗ Pick two different repos."; }
+  else msg.textContent = "";
+  const backups = status.backups || {};
+  for (const block of document.querySelectorAll("#gh-pick .ask")) {
+    const kind = block.dataset.kind, date = backups[kind], box = block.querySelector(".restore");
+    box.hidden = !date;
+    box.querySelector("span").textContent = date && (kind === "workspace"
+      ? `Restore the agent's files and memory from this backup (saved ${date}).`
+      : `Restore your conversations from this backup (saved ${date}).`)
+      + " Untick for a fresh start: then pick an empty repo, since backups can't go here.";
+  }
+  mark();
+}
+async function githubStatus() {
+  try { showGithub(await (await fetch("/github/status")).json()); } catch (error) {}
+}
+for (const select of Object.values(picks))
+  select.addEventListener("change", async () => {
+    const answer = await (await fetch("/check/repos", {method: "POST", headers: {"Content-Type": "application/json"},
+                     body: JSON.stringify({workspace: picks.workspace.value, history: picks.history.value})})).json();
+    showGithub(answer);
+  });
+// An app you already have: its Client ID and a new private key.
+document.getElementById("app-file").onchange = async event => {
+  document.getElementById("app-pem").value = await event.target.files[0].text();
+};
+document.getElementById("app-connect").onclick = async () => {
+  const msg = document.getElementById("app-msg");
+  msg.className = "msg"; msg.textContent = "Checking with GitHub…";
+  const answer = await (await fetch("/check/app", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({client_id: document.getElementById("app-client").value, pem: document.getElementById("app-pem").value})})).json();
+  if (answer.ok) githubStatus();
+  else { msg.className = "msg bad"; msg.textContent = "✗ " + answer.error; }
+};
+if (state.github) githubStatus();
+// GitHub opens in its own tab: when you come back here, see how it went.
+window.addEventListener("focus", githubStatus);
 document.getElementById("tz").value = state.tz || Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const messages = {
@@ -121,7 +194,13 @@ document.querySelectorAll("[data-check]").forEach(button => button.onclick = asy
   button.disabled = false; mark();
 });
 document.getElementById("finish").onclick = async () => {
-  await fetch("/finish", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  const restore = [...document.querySelectorAll("#gh-pick .ask")]
+    .filter(block => !block.querySelector(".restore").hidden && block.querySelector(".restore input").checked)
+    .map(block => block.dataset.kind);
+  document.getElementById("finish").disabled = true;
+  document.getElementById("finish").textContent = restore.length ? "Restoring your agent…" : "Saving…";
+  await fetch("/finish", {method: "POST", headers: {"Content-Type": "application/json"},
+                          body: JSON.stringify({restore, workspace: picks.workspace.value, history: picks.history.value})});
   document.getElementById("app").innerHTML = `<div class="done-all"><h1>All set 🎉</h1>
     <p>Your agent is starting. Watch the terminal: it prints your private links in a minute.<br>
     Then say hi to your bot on Telegram.</p></div>`;

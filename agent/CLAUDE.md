@@ -23,6 +23,9 @@ written by the harness: the person's messages and your replies, in chat and in
 site chats, and every message a scheduled job sent them ("sent by a scheduled
 job"). When they refer to something you don't remember, grep it. It's read-only.
 
+`schedules.json` is a copy of your schedules that the harness writes for the
+backup. Editing it changes nothing: use the schedule tools.
+
 @memory/instructions.md
 @memory/index.md
 
