@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""What the background tasks (subagents) of a chat session are doing, read from
+Claude Code's own logs of them. For a side session to answer "how's it going?".
+
+    progress <session-id>     # the session that started the task
+    progress                  # the most recent session with background tasks
+"""
+import json
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+projects = Path.home() / ".claude" / "projects"
+pattern = f"*/{sys.argv[1]}/subagents/*.meta.json" if len(sys.argv) > 1 else "*/*/subagents/*.meta.json"
+metas = sorted(projects.glob(pattern), key=lambda p: p.with_suffix("").with_suffix(".jsonl").stat().st_mtime
+               if p.with_suffix("").with_suffix(".jsonl").exists() else 0)
+if not metas:
+    sys.exit("No background tasks found for that session.")
+if len(sys.argv) == 1:  # only the newest session's tasks
+    metas = [m for m in metas if m.parent == metas[-1].parent]
+
+
+def local(timestamp):
+    """'2026-12-08T10:36:07.123Z' -> '16:06' (local time)."""
+    if not timestamp:
+        return "--:--"
+    return datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone().strftime("%H:%M")
+
+
+def short(value, n=110):
+    return " ".join(str(value).split())[:n]
+
+
+for meta_path in metas[-3:]:  # the latest few tasks
+    meta = json.loads(meta_path.read_text())
+    log = meta_path.with_suffix("").with_suffix(".jsonl")
+    entries = [json.loads(line) for line in log.read_text().splitlines() if line.strip()] if log.exists() else []
+    steps, last_text, handback = [], "", ""
+    for e in entries:
+        content = (e.get("message") or {}).get("content")
+        for c in content if isinstance(content, list) else []:
+            if c.get("type") == "tool_use":
+                if c["name"] == "SubagentHandback":
+                    handback = c["input"].get("message", "")
+                else:
+                    steps.append((e.get("timestamp"), c["name"], c.get("input", {})))
+            elif c.get("type") == "text" and c["text"].strip():
+                last_text = c["text"]
+    times = [e["timestamp"] for e in entries if e.get("timestamp")]
+    idle = int(time.time() - log.stat().st_mtime) if log.exists() else 0
+    state = "finished" if meta.get("finished") or handback else f"running (last activity {idle}s ago)"
+    print(f"== {meta.get('description', 'task')} [{meta.get('agentType', '?')}] {state}")
+    if times:
+        print(f"   started {local(times[0])}, {len(steps)} tool calls so far")
+    for when, name, args in steps[-10:]:
+        detail = args.get("description") or args.get("query") or args.get("url") or args.get("file_path") \
+            or args.get("command") or args.get("prompt") or args
+        print(f"   {local(when)}  {name}: {short(detail)}")
+    if handback or last_text:
+        print(f"   latest text: {short(handback or last_text, 400)}")
+    print()

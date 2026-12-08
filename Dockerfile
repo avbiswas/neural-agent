@@ -11,6 +11,8 @@ RUN useradd --create-home --uid 1000 agent \
     && mkdir -p /run/agent-secrets && chown agent /run/agent-secrets
 # Owned by root, so the agent can't change how secrets get used (see the file).
 COPY --chmod=755 bin/with-secrets /usr/local/bin/with-secrets
+# For a side session to see what a background task is doing (worker.py).
+COPY --chmod=755 bin/progress /usr/local/bin/progress
 USER agent
 WORKDIR /app
 # Mount points for the volumes, created as `agent` so the volumes are writable by it.
