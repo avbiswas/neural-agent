@@ -70,7 +70,7 @@ def commit():
     save_schedules()
     # A fresh session: it only needs the diff, not any conversation.
     result = run_agent("Time to commit. Use the committing skill to review what changed "
-                       "in the workspace and commit it.") if has_changes() else None
+                       "in the workspace and commit it.", role="commit") if has_changes() else None
     return result, push()
 
 

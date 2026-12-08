@@ -16,6 +16,8 @@ if [ "${1:-}" = "--release" ]; then
   LIVE=$(cd "${2:-../neural-agent-live}" && pwd)
   git -C "$LIVE" fetch -q origin main
   git -C "$LIVE" checkout -q --detach origin/main
+  mkdir -p "$LIVE/updates"
+  git -C "$LIVE" rev-parse HEAD >"$LIVE/updates/version"   # so its update check knows it's current
   echo "$LIVE: now on GitHub's main ($(git -C "$LIVE" log -1 --format='%h %s'))"
 else
   LIVE=$(cd "${1:-../neural-agent-live}" && pwd)

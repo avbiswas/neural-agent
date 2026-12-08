@@ -1,10 +1,12 @@
-"""The runner: the only place the agent (claude) runs. In Docker it has its
-own container, with the workspace and the agent's home, and nothing else: no
+"""The runner: the only place the agent CLI runs. In Docker it has its own
+container, with the workspace and the agent's home, and nothing else: no
 database, no Telegram token, no keys of yours.
 
-The worker connects, sends claude's arguments as one JSON line, and from then
-on the connection is claude's stdin and stdout. {"type": "close_stdin"} closes
-claude's stdin (the turn is over); hanging up cancels it, tools and all.
+The worker connects, sends a JSON header:
+    {"engine": "agy", "args": [...], "mcp_url": "http://mcp:8001/mcp"}
+(or a legacy JSON list of Claude args), and from then on the connection is the
+CLI process's stdin and stdout. {"type": "close_stdin"} closes stdin (the turn
+is over); hanging up cancels it, tools and all.
 
     uv run python -m harness.runner
 """
@@ -17,50 +19,61 @@ import socketserver
 import subprocess
 import threading
 
-from harness.agent import WORKSPACE, agent_env, prepare_home
+from harness.agent import MCP_URL, WORKSPACE, agent_env, prepare_home
 from harness.backends import supervise
+from harness.engines import get_engine
 
 HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")  # 0.0.0.0 in Docker (compose network only)
-# The real claude, found on our own PATH, not the agent's: there `claude` is bin/claude, for its terminal.
-CLAUDE = shutil.which("claude") or "claude"
 
 
 class Run(socketserver.StreamRequestHandler):
     def handle(self):
-        args = json.loads(self.rfile.readline())
-        prepare_home()
-        claude = subprocess.Popen([CLAUDE, *args], cwd=WORKSPACE, env=agent_env(),
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  start_new_session=True)  # its own group, so we can kill its tools too
-        print(f"runner: claude started (pid {claude.pid})")
+        header = json.loads(self.rfile.readline())
+        if isinstance(header, list):
+            engine_name, args, mcp_url = "claude", header, MCP_URL
+        else:
+            engine_name = header.get("engine")
+            args = header["args"]
+            mcp_url = header.get("mcp_url") or MCP_URL
 
-        def to_claude():  # worker -> claude
+        engine = get_engine(engine_name)
+        prepare_home(engine, mcp_url=mcp_url)
+        # Resolve on runner's own PATH (not AGENT_BIN, where bin/claude lives for the agent's terminal).
+        binary = shutil.which(engine.binary) or engine.binary
+        proc = subprocess.Popen([binary, *args], cwd=WORKSPACE, env=agent_env(engine),
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                start_new_session=True)  # its own group, so we can kill its tools too
+        print(f"runner: {engine.name} started (pid {proc.pid})")
+
+        def to_proc():  # worker -> agent CLI
             for line in self.rfile:
-                if json.loads(line).get("type") == "close_stdin":
-                    claude.stdin.close()
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    msg = {}
+                if msg.get("type") == "close_stdin":
+                    proc.stdin.close()
                 else:
-                    claude.stdin.write(line)
-                    claude.stdin.flush()
-            # The worker hung up. If claude is still going, that's a cancel
+                    proc.stdin.write(line)
+                    proc.stdin.flush()
+            # The worker hung up. If the agent is still going, that's a cancel
             # (timeout): kill it and anything it started, even if it's silent.
-            if claude.poll() is None:
-                os.killpg(claude.pid, signal.SIGKILL)
-        threading.Thread(target=to_claude, daemon=True).start()
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+
+        threading.Thread(target=to_proc, daemon=True).start()
 
         try:
-            for line in claude.stdout:  # claude -> worker
+            for line in proc.stdout:  # agent CLI -> worker
                 self.wfile.write(line)
         finally:
-            # The worker hung up (timeout, cancel) or claude finished: make sure it's
-            # gone, and so is anything it left running (`cmd &`). Its tools are in its
-            # process group; a program that starts its own session (neural-swarm runs)
-            # is on its own, and isn't stopped here.
+            # Make sure the CLI and anything it left in its process group are gone.
             try:
-                os.killpg(claude.pid, signal.SIGKILL)
+                os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            print(f"runner: claude finished (exit {claude.wait()})")
-            try:  # hang up now: to_claude still holds the socket, so closing alone won't
+            print(f"runner: {engine.name} finished (exit {proc.wait()})")
+            try:  # hang up now: to_proc still holds the socket, so closing alone won't
                 self.request.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass  # the worker already did

@@ -23,11 +23,14 @@ services:
     command: python -m harness.runner
     environment:
       RUNNER_HOST: 0.0.0.0
+      AGENT_ENGINE: ${AGENT_ENGINE:-agy}
+      AGENT_MODEL: ${AGENT_MODEL:-}
+      AGENT_HEAVY_MODEL: ${AGENT_HEAVY_MODEL:-}
+      MCP_URL: http://mcp:8001/mcp
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       SITES_URL: ${SITES_URL:-http://127.0.0.1:8080}
       SECRETS_URL: ${SECRETS_URL:-http://127.0.0.1:8081}
       SITES_API: http://sites:8080   # site backends call the sites server here (_notify, _data)
-      MCP_URL: http://mcp:8001/mcp   # the jobs hook asks it what's running (agent/.claude/hooks/jobs.py)
       TZ: ${TZ:-UTC}
     volumes:
       - ./agent:/app/agent
@@ -44,6 +47,9 @@ services:
     command: python -m harness.worker
     environment:
       <<: *harness-env
+      AGENT_ENGINE: ${AGENT_ENGINE:-agy}
+      AGENT_MODEL: ${AGENT_MODEL:-}
+      AGENT_HEAVY_MODEL: ${AGENT_HEAVY_MODEL:-}
       RUNNER: runner:9000
       MCP_URL: http://mcp:8001/mcp
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}  # only to mask it in the log (history.py)
@@ -60,6 +66,8 @@ services:
     environment:
       <<: *harness-env
       MCP_HOST: 0.0.0.0
+      RUNNER: runner:9000
+      MCP_URL: http://mcp:8001/mcp
     volumes:
       - harness-data:/app/data
       - ./updates:/app/updates    # update requests for the job on your computer (bin/install-updater)
@@ -93,6 +101,9 @@ services:
     command: python -m web.sites
     environment:
       SITES_HOST: 0.0.0.0
+      AGENT_ENGINE: ${AGENT_ENGINE:-agy}
+      AGENT_MODEL: ${AGENT_MODEL:-}
+      AGENT_HEAVY_MODEL: ${AGENT_HEAVY_MODEL:-}
       RUNNER: runner:9000   # site chats run in the runner, like everything the agent does
       TZ: ${TZ:-UTC}        # local times in the conversation log
     volumes:
@@ -110,6 +121,18 @@ services:
       SECRETS_HOST: 0.0.0.0
     volumes:
       - agent-secrets:/run/agent-secrets
+
+  # The admin page (see web/admin_page.py): manage named agents and role defaults.
+  admin:
+    <<: *harness
+    command: python -m web.admin_page
+    environment:
+      <<: *harness-env
+      ADMIN_HOST: 0.0.0.0
+      RUNNER: runner:9000
+      MCP_URL: http://mcp:8001/mcp
+    volumes:
+      - harness-data:/app/data
 
   # Private access: this container joins your Tailscale network as its own
   # device ("agent") and serves the sites and the secrets page there, over
@@ -143,6 +166,7 @@ services:
       - 127.0.0.1:${SETUP_PORT:-8090}:8090   # the web version, and the GitHub step
     volumes:
       - harness-data:/app/data    # the GitHub app's key goes here
+      - agent-home:/app/data/agent-home  # agy subscription login persists here
       - .:/project
       # Where a restore from GitHub backups goes (onboarding/restore.py).
       - ./agent:/app/agent

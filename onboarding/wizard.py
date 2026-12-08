@@ -51,6 +51,36 @@ def write_env(updates):
 
 # --- the checks ----------------------------------------------------------------
 
+AGENT_HOME = Path("/app/data/agent-home")
+
+
+def agy_env():
+    """Environment for running agy against the persistent agent-home volume."""
+    return {"PATH": os.environ["PATH"], "HOME": str(AGENT_HOME)}
+
+
+def check_agy_status():
+    """Is agy already signed in inside AGENT_HOME?"""
+    try:
+        result = subprocess.run(["agy", "login", "--status"], env=agy_env(),
+                                capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def check_agy():
+    """Verify agy auth works with one tiny headless prompt."""
+    try:
+        result = subprocess.run(
+            ["agy", "-p", "Reply with just the word OK.", "--no-server",
+             "--model", "gemini-4-neon-medium", "--output-format", "text"],
+            env=agy_env(), capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and "ok" in result.stdout.lower()
+
+
 def check_claude(token):
     """Does this login token work? One tiny call to find out."""
     try:
@@ -123,6 +153,8 @@ def prepare_folders():
         folder.mkdir(exist_ok=True)
         if folder.stat().st_uid == 0:
             subprocess.run(["chown", "-R", "1000:1000", str(folder)])
+    if AGENT_HOME.exists():
+        subprocess.run(["chown", "-R", "1000:1000", str(AGENT_HOME)])
 
 
 # --- the terminal version -----------------------------------------------------
@@ -215,19 +247,37 @@ def cli():
     env, new = read_env(), {}
     print("Let's set up your agent. Five steps, about 15 minutes.")
 
-    step(1, "Claude login")
-    if not keep("Your Claude login", env.get("CLAUDE_CODE_OAUTH_TOKEN")):
-        print("Next, Claude shows a link. Open it, log in with your Claude account (Pro or Max),\n"
-              "and paste the code back here. Claude then prints a token starting with sk-ant-oat.\n")
-        subprocess.run(["claude", "setup-token"], env={"PATH": os.environ["PATH"], "HOME": tempfile.mkdtemp()})
-        while True:
-            token = ask("\nPaste the token it printed")
-            print("Checking it...")
-            if check_claude(token):
-                print("✓ Claude login works.")
-                new["CLAUDE_CODE_OAUTH_TOKEN"] = token
-                break
-            print("✗ That token doesn't work. Copy the whole line starting with sk-ant-oat and try again.")
+    step(1, "Agent engine & login")
+    engine = ask("Which agent engine? (agy / claude)", env.get("AGENT_ENGINE", "agy")).lower()
+    while engine not in ("agy", "claude"):
+        engine = ask("✗ Choose 'agy' or 'claude'", "agy").lower()
+    new["AGENT_ENGINE"] = engine
+
+    if engine == "agy":
+        AGENT_HOME.mkdir(parents=True, exist_ok=True)
+        if not (check_agy_status() and keep("Your Antigravity (agy) login", True)):
+            print("Next, agy prints a Google sign-in URL. Open it in your browser, sign in with\n"
+                  "your Google account (AI Pro / Ultra subscription), and paste the code back here.\n")
+            while True:
+                subprocess.run(["agy", "login", "--no-browser"], env=agy_env())
+                print("Checking it...")
+                if check_agy():
+                    print("✓ Antigravity (agy) login works.")
+                    break
+                print("✗ agy login check failed. Please try signing in again.")
+    else:
+        if not keep("Your Claude login", env.get("CLAUDE_CODE_OAUTH_TOKEN")):
+            print("Next, Claude shows a link. Open it, log in with your Claude account (Pro or Max),\n"
+                  "and paste the code back here. Claude then prints a token starting with sk-ant-oat.\n")
+            subprocess.run(["claude", "setup-token"], env={"PATH": os.environ["PATH"], "HOME": tempfile.mkdtemp()})
+            while True:
+                token = ask("\nPaste the token it printed")
+                print("Checking it...")
+                if check_claude(token):
+                    print("✓ Claude login works.")
+                    new["CLAUDE_CODE_OAUTH_TOKEN"] = token
+                    break
+                print("✗ That token doesn't work. Copy the whole line starting with sk-ant-oat and try again.")
 
     step(2, "Telegram")
     if not keep("Your Telegram bot", env.get("TELEGRAM_BOT_TOKEN")):

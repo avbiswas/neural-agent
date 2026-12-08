@@ -6,15 +6,14 @@ from datetime import datetime
 from harness import jobs
 from harness.db import JOB_LOGS, connect, last_channel
 from harness.agent import CHAT_SYSTEM_PROMPT, JOB_NOTE, JOB_SYSTEM_PROMPT, APPEND_SYSTEM_PROMPT, run_agent
+from harness.commit import commit
+from harness.dream import dream
+from harness.history import backup as backup_history, log, log_sent
 
 # The jobs hook (agent/.claude/hooks/jobs.py): only the chat gets it, so only the
 # chat is told what's running (not timers, site chats, or a `claude` run in the terminal).
 JOBS_HOOK = json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [{
     "type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/jobs.py"', "timeout": 10}]}]}})
-from harness.commit import commit
-from harness.dream import dream
-from harness.history import backup as backup_history, log, log_sent
-
 
 
 class PerThread(threading.local):
@@ -112,10 +111,10 @@ def reply_to(events, text, deliver=True):
 def sent_messages(e, into):
     """on_event helper: collect the texts a run sent with send_message (its own
     event stream says exactly what it sent, whatever else runs at the time)."""
-    if e["type"] == "assistant":
-        for block in e["message"].get("content", []):
-            if block.get("type") == "tool_use" and block["name"].endswith("send_message"):
-                into.append(block["input"].get("text", ""))
+    if e["type"] == "tool_use" and e["name"].endswith("send_message"):
+        text = e["input"].get("text", "")
+        if text:
+            into.append(text)
 
 
 def flag_unseen(texts, after_id):
@@ -173,14 +172,9 @@ maintenance = threading.Lock()  # /commit and /dream never overlap
 def run_turn(event, events, prompt):
     """One run of the agent for these events."""
     chat = event["source"] in CHAT_SOURCES
-    # Where the chat's replies go: back where the person wrote, or for job news,
-    # where they last talked to us. The 10-minute job check stays quiet: it
-    # speaks only through send_message.
     channel = event["source"] if event["source"] in USER_SOURCES else last_channel(db)
     deliver = event["source"] != "job-check"
 
-    # The chat continues one conversation. A timer gets a fresh session: its
-    # prompt was written to stand on its own, and it shouldn't derail the chat.
     if chat:
         session_id, why = pick_session()
         history = recent_chat(events[0]["id"]) if session_id is None else ""
@@ -195,29 +189,24 @@ def run_turn(event, events, prompt):
     else:
         session_id, why = None, "new (timer runs get their own session)"
     outbox_before = db.execute("SELECT coalesce(max(id), 0) FROM outbox").fetchone()[0]
-    print(f"        session: {why}, model: {event['model'] or 'sonnet'}")
+    print(f"        session: {why}, model: {event['model'] or 'default'}")
 
     sent = []  # what it said with send_message
 
     def on_event(e):
         sent_messages(e, sent)
-        # Each finished turn reaches the person right away (a message steered
-        # in at the last moment gets a turn, and a reply, of its own).
-        if e["type"] == "result" and chat and deliver and not e.get("is_error") and e.get("result"):
-            db.execute("INSERT INTO outbox (channel, text) VALUES (?, ?)", (channel, e["result"]))
+        if e["type"] == "result" and chat and deliver and not e.get("is_error") and e.get("text"):
+            db.execute("INSERT INTO outbox (channel, text) VALUES (?, ?)", (channel, e["text"]))
 
     try:
-        # The chat is one Sonnet session (it hands heavy work to jobs); a timer
-        # runs on the model it was set with. Your messages can join a chat turn,
-        # but not the quiet job check, whose reply nobody gets.
+        role = "chat" if chat else ("timer" if event["source"] == "timer" else "heavy")
         result = run_agent(prompt, session_id, (lambda: claim_joinable(events)) if chat and deliver else (lambda: []),
-                           model=event["model"] or "sonnet", on_event=on_event,
+                           model=event["model"] or None, role=role, on_event=on_event,
                            system=CHAT_SYSTEM_PROMPT if chat else APPEND_SYSTEM_PROMPT,
                            extra=["--settings", JOBS_HOOK] if chat else [])
     except Exception as error:
         if not chat:
             flag_background_messages(event, sent, outbox_before)
-        # Whatever broke, the person hears of it.
         what = {"timer": "A scheduled task", "site": "Something a page asked for",
                 "job": "Handling a job's news", "job-check": "The 10-minute check on your jobs"}
         notify(f"{what.get(event['source'], 'Your message')} didn't finish ({error}):\n"
@@ -239,8 +228,6 @@ def run_turn(event, events, prompt):
             ON CONFLICT (key) DO UPDATE SET session_id = excluded.session_id,
                                             updated_at = CURRENT_TIMESTAMP
         """, (result["session_id"],))
-    # The chat's replies are already in the outbox (on_event). A timer run's
-    # final text stays here: it only reaches the person through send_message.
     reply_to(events, reply, deliver=False)
     if event["source"] in USER_SOURCES:  # the conversation log (history.py)
         log(event["source"], "\n".join(e["text"] for e in events), reply)
@@ -256,7 +243,6 @@ def run_turn(event, events, prompt):
           f"context={result['context_tokens']} cost=${result['cost_usd']:.4f}")
 
 
-
 def job_log(job, text):
     """One line in the job's log (data/jobs/<id>.log), which job_status shows.
     Best effort: a log that can't be written never stops the job or its report."""
@@ -269,32 +255,21 @@ def job_log(job, text):
 
 
 def describe_event(e):
-    """Lines for the job's log from one of claude's events: its words, each tool
-    call, and each tool's answer (first lines only)."""
+    """Lines for the job's log from one normalized agent event."""
     lines = []
-    if e["type"] in ("assistant", "user"):
-        content = e["message"].get("content")
-        for block in content if isinstance(content, list) else []:
-            if block.get("type") == "text" and block["text"].strip():
-                lines.append(f"says: {short(block['text'], 300)}")
-            elif block.get("type") == "tool_use":
-                i = block.get("input", {})
-                what = i.get("description") or i.get("command") or i.get("file_path") or i.get("pattern") \
-                    or i.get("url") or i.get("query") or i.get("prompt") or i.get("text") or ""
-                lines.append(f"> {block['name']}: {short(str(what), 200)}")
-            elif block.get("type") == "tool_result":
-                out = block.get("content")
-                if isinstance(out, list):
-                    out = " ".join(b.get("text", "") for b in out if isinstance(b, dict))
-                lines.append(f"  {'ERROR ' if block.get('is_error') else ''}= {short(str(out or ''), 200)}")
+    if e["type"] == "tool_use":
+        i = e.get("input") or {}
+        what = (i.get("description") or i.get("command") or i.get("CommandLine")
+                or i.get("file_path") or i.get("Path") or i.get("pattern")
+                or i.get("url") or i.get("query") or i.get("prompt") or i.get("text") or "")
+        lines.append(f"> {e['name']}: {short(str(what), 200)}")
     elif e["type"] == "result":
-        lines.append(f"result: {short(e.get('result') or '; '.join(e.get('errors', [])), 300)}")
+        lines.append(f"result: {short(e.get('text') or e.get('error') or '', 300)}")
     return lines
 
 
 def job_failed(job, error, status="failed"):
-    """A job ended without finishing: record it, tell the person, wake the chat.
-    (A cancel came from the chat itself, so only the record.)"""
+    """A job ended without finishing: record it, tell the person, wake the chat."""
     db.execute("UPDATE jobs SET status = ?, result = ?, ended_at = CURRENT_TIMESTAMP WHERE id = ?",
                (status, str(error), job["id"]))
     print(f"worker: job #{job['id']} {status}    {error}")
@@ -309,8 +284,7 @@ def job_failed(job, error, status="failed"):
 
 
 def undelivered(job):
-    """Messages (message_job) that arrived after the job had finished its work:
-    it never read them. They're marked, and returned for the chat to hear."""
+    """Messages (message_job) that arrived after the job had finished its work."""
     rows = db.execute("""UPDATE job_messages SET status = 'undelivered'
                          WHERE job_id = ? AND status = 'pending' RETURNING text""", (job["id"],)).fetchall()
     return [row["text"] for row in rows]
@@ -319,21 +293,20 @@ def undelivered(job):
 def run_job(job):
     """Run one job to the end: its own session, with the chat's tools and
     permissions except start_job. Then the chat hears how it went; a failure
-    also goes straight to the person. Whatever goes wrong in here, the job
-    never stays 'running' and nobody is left uninformed."""
+    also goes straight to the person."""
     try:
         finished = run_job_session(job)
     except Exception as error:
         try:
             job_failed(job, "cancelled" if str(error) == "cancelled" else error,
                        "cancelled" if str(error) == "cancelled" else "failed")
-        except Exception as again:  # even the database failed: at least say so in the log
+        except Exception as again:
             print(f"worker: job #{job['id']} failed ({error}), and recording it failed too: {again}")
         return
     result, late = finished
     try:
         job_done(job, result, late)
-    except Exception as error:  # it worked, but we couldn't record it: still say so
+    except Exception as error:
         print(f"worker: job #{job['id']} finished, but recording it failed: {error}")
         notify(f'Job #{job["id"]} "{job["title"]}" finished, but the harness couldn\'t pass its report on '
                f"({error}). Ask me for job_status {job['id']}.", job["title"])
@@ -355,7 +328,7 @@ def job_done(job, result, late):
 
 
 def run_job_session(job):
-    """The job's claude run. Returns (result, messages it never read); raises if it
+    """The job's agent run. Returns (result, messages it never read); raises if it
     failed, timed out or was cancelled."""
     job_log(job, f"started [{job['model']}, {job['time_limit']} min]: {short(job['brief'], 500)}")
     print(f"worker: job #{job['id']} started   {job['title']!r} [{job['model']}, {job['time_limit']} min]")
@@ -382,9 +355,10 @@ def run_job_session(job):
 
     try:
         result = run_agent(JOB_NOTE.format(id=job["id"], title=job["title"], limit=job["time_limit"])
-                           + job["brief"], None, messages, model=job["model"], on_event=on_event,
-                           system=JOB_SYSTEM_PROMPT, timeout=job["time_limit"] * 60, cancelled=cancelled,
-                           extra=["--disallowedTools", "mcp__harness__start_job"])
+                           + job["brief"], None, messages, model=job["model"], role="heavy",
+                           on_event=on_event, system=JOB_SYSTEM_PROMPT,
+                           timeout=job["time_limit"] * 60, cancelled=cancelled,
+                           disallowed_tools=("mcp__harness__start_job",))
     finally:  # what it sent the person, whatever happened: the chat hears of it
         flag_unseen(sent, outbox_before)
         for text in sent:
@@ -433,16 +407,12 @@ def handle(event):
     """Run one claimed event to the end (in its lane's thread)."""
     text = event["text"].strip()
 
-    # /new: forget the chat session. The next message starts a fresh one.
     if text == "/new":
         db.execute("DELETE FROM sessions WHERE key = 'chat'")
         reply_to([event], "Started a new conversation.")
         print(f"worker: #{event['id']} /new -> chat session cleared")
         return
 
-    # /dream: review recent conversations and update memory (see dream.py).
-    # From chat, the summary comes back as the reply; from the nightly
-    # schedule it stays in the events table.
     if text == "/dream":
         print(f"worker: #{event['id']} /dream -> dreaming")
         try:
@@ -455,8 +425,6 @@ def handle(event):
         print(f"worker: #{event['id']} dream done      {result['text']!r}  cost=${result['cost_usd']:.4f}")
         return
 
-    # /commit: if agent/ changed, a fresh agent reviews and commits; then we
-    # push it to GitHub (see commit.py), and the conversation log (history.py).
     if text == "/commit":
         try:
             with maintenance:
@@ -470,8 +438,6 @@ def handle(event):
         print(f"worker: #{event['id']} /commit -> {text!r}  backup: {backup}  chat log: {chat_log}")
         return
 
-    # Batching: if it's a user message, also claim every other pending user
-    # message, so "hi" / "one more thing" / "actually..." become one run.
     events = [event]
     if event["source"] in USER_SOURCES:
         events += db.execute(f"UPDATE events SET status = 'processing' WHERE {JOINABLE} RETURNING *",

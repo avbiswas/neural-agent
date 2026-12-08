@@ -9,7 +9,8 @@ https://agent.<your-tailnet>.ts.net, so only your own devices can open it.
 Site chat: every HTML page gets a chat widget (we add it as we serve the
 page, so the agent doesn't have to). It's a conversation of its own, separate
 from your main chat: the agent can answer questions about the page, look
-things up, and change the page when you ask. Pick Sonnet or Opus in the widget.
+things up, run commands and skills, and change the page when you ask. Pick
+Sonnet or Opus in the widget.
 """
 import functools
 import html as html_lib
@@ -43,36 +44,52 @@ HOST = os.environ.get("SITES_HOST", "127.0.0.1")  # 0.0.0.0 inside Docker; compo
 WIDGET = (Path(__file__).parent / "site_chat.js").read_text()
 SDK = (Path(__file__).parent / "site_sdk.js").read_text()  # window.site: save, load, notify
 MAP = (Path(__file__).parent / "site_map.js").read_text()  # the sitemap: search every site from any page
-CHAT_TOOLS = "Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"  # no shell
+CHAT_TOOLS = "Read,Edit,Write,Grep,Glob,WebSearch,WebFetch,Bash,Skill"  # no timers, messages or subagents
 # Paths as the runner sees them: a site chat must not touch memory or instructions.
 KEEP_OUT = [f"{tool}(/{WORKSPACE}/{path})" for tool in ("Edit", "Write")
             for path in ("memory/**", "CLAUDE.md")]
 CHAT_PROMPT = """\
-You're chatting with the person about one of their private web pages, which \
-you (their assistant) made. This is a side conversation, separate from their \
-main chat. Answer questions about the page, look things up on the web, and \
-change the page when they ask (including its folder or keywords meta tags): make small edits to the files in its folder, \
-and never touch anything outside that folder. Pages have window.site \
-(save/load entries, get/set shared state, notify to wake the main agent): see \
-.claude/skills/sites/SKILL.md if a change needs it. After a change, say in a \
-sentence what you changed: they get a button to reload the page. Keep answers \
-short and conversational, like chat messages."""
+You're chatting with the person in a panel on one of their private web pages, \
+which you (their assistant) made. Your purpose here is helping with THIS page: \
+explaining it, answering questions about what's on it, and changing it when \
+they ask (its files, its folder, its keywords meta tags). This is a side \
+conversation, separate from their main chat; for anything unrelated to the \
+page, point them there.
+
+You have the shell, the web and skills: use them for the page's sake, like \
+fetching data it shows, running or fixing its backend (site.json, server/), \
+installing what it needs, or checking that a change works. Keep your changes \
+inside the page's folder, and never edit memory/ or CLAUDE.md. Pages have \
+window.site (save/load entries, get/set shared state, notify to wake the main \
+agent): see the sites skill if a change needs it.
+
+After a change, say in a sentence what you changed: they get a button to \
+reload the page. Keep answers short and conversational, like chat messages."""
 chats = {}  # chat id (given to the browser) -> {"session", "model", "history"}
 
 
 def status(event):
-    """A short line about what the agent is doing, from a tool call."""
-    if event["type"] != "assistant":
+    """A short line about what the agent is doing, from a normalized tool_use event."""
+    if event["type"] != "tool_use":
         return None
-    for block in event["message"]["content"]:
-        if block.get("type") != "tool_use":
-            continue
-        name, args = block["name"], block["input"]
-        file = Path(args.get("file_path", "")).name
-        return {"Read": f"Reading {file}", "Edit": f"Editing {file}", "Write": f"Writing {file}",
-                "Grep": "Searching the page", "Glob": "Looking at the files",
-                "WebSearch": f"Searching the web: {args.get('query', '')}",
-                "WebFetch": f"Opening {args.get('url', '')}"}.get(name, f"Using {name}")
+    name, args = event["name"], event["input"]
+    raw_path = args.get("file_path") or args.get("Path") or args.get("TargetFile") or ""
+    file = Path(raw_path).name if raw_path else ""
+    cmd = args.get("description") or args.get("command") or args.get("CommandLine") or ""
+    return {
+        "Read": f"Reading {file}", "view_file": f"Reading {file}", "read_file": f"Reading {file}",
+        "Edit": f"Editing {file}", "edit_file": f"Editing {file}", "replace_file_content": f"Editing {file}",
+        "multi_replace_file_content": f"Editing {file}",
+        "Write": f"Writing {file}", "write_file": f"Writing {file}", "write_to_file": f"Writing {file}",
+        "Grep": "Searching the page", "grep_search": "Searching the page",
+        "Glob": "Looking at the files", "find_by_name": "Looking at the files", "list_dir": "Looking at the files",
+        "WebSearch": f"Searching the web: {args.get('query', '')}",
+        "search_web": f"Searching the web: {args.get('query', '')}",
+        "WebFetch": f"Opening {args.get('url', '')}",
+        "read_url_content": f"Opening {args.get('Url', '')}",
+        "Bash": f"Running: {cmd[:80]}", "run_command": f"Running: {cmd[:80]}",
+        "Skill": f"Using the {args.get('skill', '')} skill",
+    }.get(name, f"Using {name}")
 
 
 def meta(html, name):
@@ -384,7 +401,7 @@ class Sites(http.server.SimpleHTTPRequestHandler):
         try:
             result = run_agent(prompt, chat["session"], model=model, tools=CHAT_TOOLS,
                                system=CHAT_PROMPT, harness=False,
-                               extra=["--disallowedTools", *KEEP_OUT],
+                               disallowed_tools=KEEP_OUT,
                                on_event=lambda e: (line := status(e)) and send({"status": line}))
             chat["session"] = result["session_id"]
             chat["history"].append((body["message"], result["text"]))

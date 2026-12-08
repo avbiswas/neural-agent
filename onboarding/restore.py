@@ -19,7 +19,7 @@ from harness import agent, db, github, history
 os.environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.directory", GIT_CONFIG_VALUE_0="*")
 
 # These come with the code, and updates change them: keep the code's copy.
-CODE_FILES = ["CLAUDE.md", ".claude"]
+CODE_FILES = ["CLAUDE.md", ".claude", "AGENTS.md", ".agents"]
 
 
 def last_backup(app, repo):

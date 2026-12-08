@@ -20,7 +20,8 @@ from mcp.server.mcpserver import MCPServer
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
 
-from harness import jobs, updates
+from harness import jobs, registry, updates
+from harness.agent import run_agent
 from harness.db import DB_TIME, connect, last_channel, next_run
 
 server = MCPServer("harness")
@@ -45,16 +46,59 @@ def send_message(text: str) -> str:
 
 
 @server.tool()
+def list_agents() -> str:
+    """List all enabled agents you can delegate work to (via ask_agent,
+    set_followup, or create_schedule), along with the current default agent
+    for each role."""
+    reg = registry.load_registry()
+    enabled = {k: v for k, v in reg["agents"].items() if v.get("enabled", True)}
+    if not enabled:
+        return "No enabled agents configured."
+    lines = ["Available agents:"]
+    for name, cfg in enabled.items():
+        desc = f" — {cfg['description']}" if cfg.get("description") else ""
+        lines.append(f"- {name} ({cfg['engine']}:{cfg['model']}){desc}")
+    defaults = ", ".join(f"{role}={target}" for role, target in reg["defaults"].items() if target)
+    if defaults:
+        lines.append(f"Defaults: {defaults}")
+    return "\n".join(lines)
+
+
+@server.tool()
+async def ask_agent(agent: str, prompt: str, background: bool = False) -> str:
+    """Delegate a task to another configured agent by name (call list_agents
+    first to see available agents).
+    - background=False (default): runs the agent now and returns its response.
+    - background=True: queues an internal background job that runs asynchronously
+      in the worker; tell the target agent in `prompt` to use send_message if it
+      should notify the person when done."""
+    profile = registry.get_agent(agent)
+    if not profile or not profile.get("enabled", True):
+        available = ", ".join(sorted(registry.list_agents())) or "none"
+        return f"error: unknown or disabled agent {agent!r}. Available: {available}"
+    if background:
+        job = connect().execute(
+            "INSERT INTO events (source, text, model) VALUES ('delegation', ?, ?) RETURNING id",
+            (prompt, agent.strip().lower()),
+        ).fetchone()
+        return f"queued internal job #{job['id']} for agent '{agent.strip().lower()}'"
+    try:
+        result = await asyncio.to_thread(run_agent, prompt, agent_name=agent.strip().lower())
+    except Exception as error:
+        return f"error running agent '{agent}': {error}"
+    return result["text"] or "(agent finished with no text response)"
+
+
+@server.tool()
 def set_followup(prompt: str, in_minutes: float | None = None, at: str | None = None,
-                 model: str = "sonnet") -> str:
-    """Wake yourself up later. When the timer fires, a new session of you
-    starts with `prompt` as its task, and it remembers nothing of this
-    conversation: write the prompt so it makes sense on its own (who, what,
-    why, any links). Give either in_minutes, or at as a local time like
-    '2026-11-26 18:00'. model: 'sonnet' (default: checks, reminders, monitoring)
-    or 'opus' (research, writing, coding)."""
-    if model not in ("sonnet", "opus"):
-        return "error: model is 'sonnet' or 'opus'"
+                 model: str = "", agent: str = "") -> str:
+    """Wake yourself (or a specific agent) up later. When the timer fires, a new
+    session starts with `prompt` as its task, remembering nothing of this
+    conversation: write the prompt so it makes sense on its own. Give either
+    in_minutes, or at as a local time like '2026-11-26 18:00'.
+    Pass `agent` (a name from list_agents) or `model` (an agent name or
+    'engine:model' spec); leave blank for the default timer agent."""
+    target = (agent or model or "").strip() or (registry.get_default_agent("timer") or "default")
     if at:
         due = datetime.fromisoformat(at).astimezone(timezone.utc)  # naive = local time
     elif in_minutes is not None:
@@ -64,20 +108,19 @@ def set_followup(prompt: str, in_minutes: float | None = None, at: str | None = 
     if due < datetime.now(timezone.utc):
         return "error: that time has already passed"
     timer = connect().execute("INSERT INTO timers (prompt, due_at, model) VALUES (?, ?, ?) RETURNING *",
-                              (prompt, due.strftime(DB_TIME), model)).fetchone()
-    return f"timer #{timer['id']} set for {local(timer['due_at'])}"
+                              (prompt, due.strftime(DB_TIME), target)).fetchone()
+    return f"timer #{timer['id']} set for {local(timer['due_at'])} [{target}]"
 
 
 @server.tool()
-def create_schedule(cron: str, prompt: str, model: str = "sonnet") -> str:
+def create_schedule(cron: str, prompt: str, model: str = "", agent: str = "") -> str:
     """Run `prompt` repeatedly, on a cron schedule in the person's local time,
     e.g. '0 8 * * *' for every day at 8:00, '0 9 * * 1' for Mondays at 9:00.
-    Each run is a new session of you that remembers nothing else, so write the
-    prompt to stand on its own. Runs are silent unless you use send_message.
-    model: 'sonnet' (default: checks, digests, monitoring) or 'opus' (research,
-    writing, coding)."""
-    if model not in ("sonnet", "opus"):
-        return "error: model is 'sonnet' or 'opus'"
+    Each run is a new session that remembers nothing else, so write the prompt
+    to stand on its own. Runs are silent unless it uses send_message.
+    Pass `agent` (a name from list_agents) or `model` (an agent name or
+    'engine:model' spec); leave blank for the default timer agent."""
+    target = (agent or model or "").strip() or (registry.get_default_agent("timer") or "default")
     if not croniter.is_valid(cron):
         return f"error: {cron!r} is not a valid cron expression"
     db = connect()
@@ -85,8 +128,8 @@ def create_schedule(cron: str, prompt: str, model: str = "sonnet") -> str:
     if count >= MAX_SCHEDULES:
         return f"error: already {count} schedules. Cancel one first (list_timers)."
     timer = db.execute("INSERT INTO timers (prompt, due_at, cron, model) VALUES (?, ?, ?, ?) RETURNING *",
-                       (prompt, next_run(cron), cron, model)).fetchone()
-    return f"schedule #{timer['id']} set ({cron}), first run {local(timer['due_at'])}"
+                       (prompt, next_run(cron), cron, target)).fetchone()
+    return f"schedule #{timer['id']} set ({cron}), first run {local(timer['due_at'])} [{target}]"
 
 
 @server.tool()
@@ -106,26 +149,26 @@ def cancel_timer(timer_id: int) -> str:
 
 
 @server.tool()
-def start_job(title: str, brief: str, model: str = "opus", time_limit: int = 30) -> str:
-    """Hand long work to a job: a separate session of you, with your tools and
+def start_job(title: str, brief: str, model: str = "", agent: str = "", time_limit: int = 30) -> str:
+    """Hand long work to a job: a separate session, with your tools and
     permissions (but it can't start jobs), that runs while you stay free for the
     person. It doesn't see this chat, so the brief must stand on its own: the
     goal, what the person said, links, constraints, what "done" looks like, and
     a budget ("test on the smallest run that proves it works"). title: a few
-    words, for lists. model: 'opus' (default) or 'sonnet'. time_limit: minutes
-    before it's stopped (default 30, at most 120). You're woken when it
-    finishes or fails, and every 10 minutes while it runs."""
-    if model not in ("sonnet", "opus"):
-        return "error: model is 'sonnet' or 'opus'"
+    words, for lists. Pass `agent` (a name from list_agents) or `model` (leave
+    blank for the default heavy agent). time_limit: minutes before it's stopped
+    (default 30, at most 120). You're woken when it finishes or fails, and every
+    10 minutes while it runs."""
+    target = (agent or model or "").strip() or (registry.get_default_agent("heavy") or "opus")
     if not 1 <= time_limit <= jobs.MAX_TIME_LIMIT:
         return f"error: time_limit is 1 to {jobs.MAX_TIME_LIMIT} minutes"
     db = connect()
     job = db.execute("INSERT INTO jobs (title, brief, model, time_limit) VALUES (?, ?, ?, ?) RETURNING id",
-                     (title, brief, model, time_limit)).fetchone()
+                     (title, brief, target, time_limit)).fetchone()
     running = db.execute("SELECT count(*) FROM jobs WHERE status = 'running'").fetchone()[0]
     queued = f" It waits for a free slot ({running} running, at most {jobs.MAX_RUNNING})." \
         if running >= jobs.MAX_RUNNING else ""
-    return f"job #{job['id']} started ({model}, {time_limit} min).{queued}"
+    return f"job #{job['id']} started ({target}, {time_limit} min).{queued}"
 
 
 @server.tool()
