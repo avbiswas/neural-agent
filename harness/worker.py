@@ -8,10 +8,21 @@ from harness.commit import commit
 from harness.dream import dream
 from harness.history import backup as backup_history, log, log_sent
 
-db = connect(threads=True)  # shared with the chat run's thread
 
-# Sources that are a person chatting. Their pending messages get batched;
-# everything else (timers) runs one event at a time.
+
+class PerThread(threading.local):
+    """`db`, with its own connection in each thread: runs go in parallel, and
+    one sqlite connection can't safely be used by several threads at once."""
+    def __getattr__(self, name):
+        if "conn" not in self.__dict__:
+            self.conn = connect()
+        return getattr(self.conn, name)
+
+
+db = PerThread()
+
+# Sources that are a person chatting: the chat lane, where pending messages
+# get batched. Everything else (timers, site events) runs in the background lane.
 USER_SOURCES = ("cli", "telegram")
 marks = ",".join("?" * len(USER_SOURCES))
 
@@ -71,7 +82,7 @@ def unseen_notice():
     lines = [f"- {datetime.fromisoformat(r['created_at'] + '+00:00').astimezone():%H:%M}: "
              f"{' '.join(r['text'].split())[:80]}" for r in rows]
     return ("[Since your last turn, these messages reached the person without you: from scheduled "
-            "jobs, or from a side session that answered while you were busy (first line only). "
+            "jobs, site events, or a side session that answered while you were busy (first line only). "
             "Full text, and what they asked, is in history/. If they refer to one, read it there "
             "before answering.]\n" + "\n".join(lines) + "\n\n", [r["id"] for r in rows])
 
@@ -86,15 +97,28 @@ def reply_to(events, text, deliver=True):
                    (events[0]["source"], text))
 
 
-def mark_timer_messages(event, outbox_before):
-    """After a timer run: whatever it sent (timers never run alongside a chat
-    run, so every new outbox row is its) gets logged and flagged for the chat."""
-    if event["source"] != "timer":
-        return
-    sent = db.execute("UPDATE outbox SET in_chat = 0 WHERE id > ? RETURNING text",
-                      (outbox_before,)).fetchall()
-    for row in sent:
-        log_sent(event["text"], row["text"])
+def sent_messages(e, into):
+    """on_event helper: collect the texts a run sent with send_message (its own
+    event stream says exactly what it sent, whatever else runs at the time)."""
+    if e["type"] == "assistant":
+        for block in e["message"].get("content", []):
+            if block.get("type") == "tool_use" and block["name"].endswith("send_message"):
+                into.append(block["input"].get("text", ""))
+
+
+def flag_unseen(texts, after_id):
+    """Mark these outbox rows as unseen by the chat, so its next turn hears of them."""
+    for text in texts:
+        db.execute("""UPDATE outbox SET in_chat = 0 WHERE id = (SELECT id FROM outbox
+                      WHERE text = ? AND in_chat = 1 AND id > ? ORDER BY id LIMIT 1)""", (text, after_id))
+
+
+def flag_background_messages(event, texts, after_id):
+    """After a timer or site run: what it sent gets logged and flagged for the chat."""
+    flag_unseen(texts, after_id)
+    by = "a scheduled job" if event["source"] == "timer" else "a background run"
+    for text in texts:
+        log_sent(event["text"], text, by)
 
 
 def claim_joinable(events, note=""):
@@ -107,16 +131,22 @@ def claim_joinable(events, note=""):
     return [e["text"] for e in new]
 
 
-# The chat run in progress, if any. Its turn can end while claude keeps going:
-# a background task (Opus) is still working, and claude waits for it, then
-# carries on. In that state ('draining') the chat can't hear new messages, so
-# a side session (a fork of it) answers them meanwhile.
-busy = None
+# Two lanes, each in its own threads:
+# - chat: your messages, one main session at a time. Its turn can end while
+#   claude keeps going (a background Opus task is still working, and claude
+#   waits for it, then carries on). In that state ('draining') the chat can't
+#   hear new messages, so a side session (a fork of it) answers them meanwhile.
+# - background: timers and site events, each in a fresh session, up to
+#   MAX_BACKGROUND at once. They never wait for the chat, nor it for them.
+MAX_BACKGROUND = 3
+busy = None          # the chat run: {"thread", "draining", "session_id"}
+side = None          # the side session's thread
+background = []      # background runs' threads
+maintenance = threading.Lock()  # /commit and /dream never overlap
 
 
 def run_turn(event, events, prompt):
-    """One run of the agent for these events. The chat runs this in a thread."""
-    global busy
+    """One run of the agent for these events."""
     chat = event["source"] in USER_SOURCES
 
     # The chat continues one conversation. A timer gets a fresh session: its
@@ -137,15 +167,16 @@ def run_turn(event, events, prompt):
     outbox_before = db.execute("SELECT coalesce(max(id), 0) FROM outbox").fetchone()[0]
     print(f"        session: {why}, model: {event['model'] or 'sonnet'}")
 
+    sent = []  # what it said with send_message
+
     def on_event(e):
+        sent_messages(e, sent)
         # Each finished turn reaches the person right away, not when claude
         # exits (which waits for background tasks).
         if e["type"] == "result" and chat:
             busy["session_id"] = e["session_id"]
             if not e.get("is_error") and e.get("result"):
-                row = db.execute("INSERT INTO outbox (channel, text) VALUES (?, ?) RETURNING id",
-                                 (event["source"], e["result"])).fetchone()
-                busy["outbox_ids"].add(row["id"])
+                db.execute("INSERT INTO outbox (channel, text) VALUES (?, ?)", (event["source"], e["result"]))
             busy["draining"] = True  # stdin closes now: new messages go to a side session
 
     try:
@@ -154,12 +185,14 @@ def run_turn(event, events, prompt):
         result = run_agent(prompt, session_id, (lambda: claim_joinable(events)) if chat else (lambda: []),
                            model=event["model"] or "sonnet", on_event=on_event)
     except Exception as error:
-        mark_timer_messages(event, outbox_before)
+        if not chat:
+            flag_background_messages(event, sent, outbox_before)
         db.executemany("UPDATE events SET status = 'failed', reply = ? WHERE id = ?",
                        [(str(error), e["id"]) for e in events])
         print(f"worker: {' '.join(f'#{e[0]}' for e in events)} processing -> failed    {error}")
         return
-    mark_timer_messages(event, outbox_before)
+    if not chat:
+        flag_background_messages(event, sent, outbox_before)
     reply = result["text"]
     ids = " ".join(f"#{e['id']}" for e in events)
 
@@ -183,6 +216,7 @@ def run_turn(event, events, prompt):
           f"context={result['context_tokens']} cost=${result['cost_usd']:.4f}")
 
 
+
 SIDE_NOTE = """[You're a side session: a copy of the chat, answering while the main session \
 waits on a background task it started (it can't hear messages until that finishes). \
 Keep it brief. Don't hand new work to Opus or start long tasks here: if they want \
@@ -202,22 +236,87 @@ def side_turn(events):
     print(f"worker: {' '.join(f'#{e[0]}' for e in events)} pending -> processing   {prompt!r}")
     print(f"        session: side (fork of {busy['session_id']}, which is busy with a background task)")
     outbox_before = db.execute("SELECT coalesce(max(id), 0) FROM outbox").fetchone()[0]
+    sent = []
     try:
         result = run_agent(SIDE_NOTE.format(session_id=busy["session_id"]) + prompt, busy["session_id"],
-                           lambda: claim_joinable(events, ", side session"), extra=["--fork-session"])
+                           lambda: claim_joinable(events, ", side session"), extra=["--fork-session"],
+                           on_event=lambda e: sent_messages(e, sent))
     except Exception as error:
+        flag_unseen(sent, outbox_before)
         db.executemany("UPDATE events SET status = 'failed', reply = ? WHERE id = ?",
                        [(str(error), e["id"]) for e in events])
         print(f"worker: side session failed    {error}")
         return
     reply_to(events, result["text"])
-    # Everything it sent (its send_messages and the reply), not the chat run's own.
-    sent = db.execute("SELECT id FROM outbox WHERE id > ?", (outbox_before,)).fetchall()
-    ids = [r["id"] for r in sent if r["id"] not in busy["outbox_ids"]]
-    db.execute(f"UPDATE outbox SET in_chat = 0 WHERE id IN ({','.join('?' * len(ids))})", ids)
+    flag_unseen(sent + [result["text"]], outbox_before)  # its send_messages and its reply
     log(f"{events[0]['source']} · side session, while a background task ran",
         "\n".join(e["text"] for e in events), result["text"])
     print(f"worker: side session done      reply={result['text']!r}  cost=${result['cost_usd']:.4f}")
+
+
+def handle(event):
+    """Run one claimed event to the end (in its lane's thread)."""
+    text = event["text"].strip()
+
+    # /new: forget the chat session. The next message starts a fresh one.
+    if text == "/new":
+        db.execute("DELETE FROM sessions WHERE key = 'chat'")
+        reply_to([event], "Started a new conversation.")
+        print(f"worker: #{event['id']} /new -> chat session cleared")
+        return
+
+    # /dream: review recent conversations and update memory (see dream.py).
+    # From chat, the summary comes back as the reply; from the nightly
+    # schedule it stays in the events table.
+    if text == "/dream":
+        print(f"worker: #{event['id']} /dream -> dreaming")
+        try:
+            with maintenance:
+                result = dream()
+        except Exception as error:
+            db.execute("UPDATE events SET status = 'failed', reply = ? WHERE id = ?", (str(error), event["id"]))
+            print(f"worker: #{event['id']} dream failed    {error}")
+            return
+        reply_to([event], result["text"])
+        print(f"worker: #{event['id']} dream done      {result['text']!r}  cost=${result['cost_usd']:.4f}")
+        return
+
+    # /commit: if agent/ changed, a fresh agent reviews and commits; then we
+    # push it to GitHub (see commit.py), and the conversation log (history.py).
+    if text == "/commit":
+        try:
+            with maintenance:
+                result, backup = commit()
+                chat_log = backup_history()
+        except Exception as error:
+            db.execute("UPDATE events SET status = 'failed', reply = ? WHERE id = ?", (str(error), event["id"]))
+            print(f"worker: #{event['id']} commit failed    {error}")
+            return
+        text = result["text"] if result else "Nothing to commit."
+        reply_to([event], f"{text}\nBackup: {backup}\nChat log: {chat_log}")
+        print(f"worker: #{event['id']} /commit -> {text!r}  backup: {backup}  chat log: {chat_log}")
+        return
+
+    # Batching: if it's a user message, also claim every other pending user
+    # message, so "hi" / "one more thing" / "actually..." become one run.
+    events = [event]
+    if event["source"] in USER_SOURCES:
+        events += db.execute(f"UPDATE events SET status = 'processing' WHERE {JOINABLE} RETURNING *",
+                             USER_SOURCES).fetchall()
+    events.sort(key=lambda e: e["id"])
+    if len(events) == 1:
+        prompt = event["text"]
+    else:
+        prompt = "The user sent several messages. Answer them together:\n" + "\n".join(
+            f"- {e['text']}" for e in events)
+    print(f"worker: {' '.join(f'#{e[0]}' for e in events)} pending -> processing   {prompt!r}")
+    run_turn(event, events, prompt)
+
+
+def start(target, *args):
+    thread = threading.Thread(target=target, args=args, daemon=True)
+    thread.start()
+    return thread
 
 
 # Crash recovery: anything a dead worker left 'processing' goes back in the queue.
@@ -228,88 +327,38 @@ if recovered:
 print("worker: waiting for events...")
 
 while True:
+    background = [t for t in background if t.is_alive()]
     if busy and not busy["thread"].is_alive():
         busy = None
-    if busy and not busy["draining"]:
-        time.sleep(1)  # the chat is working; its turn picks up new messages itself
-        continue
-    if busy:
-        # Draining: answer chat messages from a side session. Everything else
-        # (timers, /new, /commit...) waits until the chat run is over.
+    if side and not side.is_alive():
+        side = None
+
+    # Background lane: the oldest pending timers and site events, while there's room.
+    while len(background) < MAX_BACKGROUND:
+        event = db.execute(f"""
+            UPDATE events SET status = 'processing'
+            WHERE id = (SELECT id FROM events WHERE status = 'pending' AND source NOT IN ({marks})
+                        ORDER BY id LIMIT 1)
+            RETURNING *""", USER_SOURCES).fetchone()
+        if event is None:
+            break
+        background.append(start(handle, event))
+
+    # Chat lane.
+    if busy is None:
+        event = db.execute(f"""
+            UPDATE events SET status = 'processing'
+            WHERE id = (SELECT id FROM events WHERE status = 'pending' AND source IN ({marks})
+                        ORDER BY id LIMIT 1)
+            RETURNING *""", USER_SOURCES).fetchone()
+        if event:
+            busy = {"draining": False, "session_id": None}
+            busy["thread"] = start(handle, event)
+    elif busy["draining"] and side is None:
+        # The chat waits on a background task: a side session answers meanwhile.
+        # (/new, /commit... typed now wait until the chat run is over.)
         events = db.execute(f"UPDATE events SET status = 'processing' WHERE {JOINABLE} RETURNING *",
                             USER_SOURCES).fetchall()
         if events:
-            side_turn(sorted(events, key=lambda e: e["id"]))
-        else:
-            time.sleep(1)
-        continue
-
-    # Claim the oldest pending event (pending -> processing) in one statement.
-    event = db.execute("""
-        UPDATE events SET status = 'processing'
-        WHERE id = (SELECT id FROM events WHERE status = 'pending' ORDER BY id LIMIT 1)
-        RETURNING *
-    """).fetchone()
-
-    if event is None:
-        time.sleep(1)
-        continue
-    # /new: forget the chat session. The next message starts a fresh one.
-    if event["text"].strip() == "/new":
-        db.execute("DELETE FROM sessions WHERE key = 'chat'")
-        reply_to([event], "Started a new conversation.")
-        print(f"worker: #{event['id']} /new -> chat session cleared")
-        continue
-
-    # /dream: review recent conversations and update memory (see dream.py).
-    # From chat, the summary comes back as the reply; from the nightly
-    # schedule it stays in the events table.
-    if event["text"].strip() == "/dream":
-        print(f"worker: #{event['id']} /dream -> dreaming")
-        try:
-            result = dream()
-        except Exception as error:
-            db.execute("UPDATE events SET status = 'failed', reply = ? WHERE id = ?", (str(error), event["id"]))
-            print(f"worker: #{event['id']} dream failed    {error}")
-            continue
-        reply_to([event], result["text"])
-        print(f"worker: #{event['id']} dream done      {result['text']!r}  cost=${result['cost_usd']:.4f}")
-        continue
-
-    # /commit: if agent/ changed, a fresh agent reviews and commits; then we
-    # push it to GitHub (see commit.py), and the conversation log (history.py).
-    if event["text"].strip() == "/commit":
-        try:
-            result, backup = commit()
-            chat_log = backup_history()
-        except Exception as error:
-            db.execute("UPDATE events SET status = 'failed', reply = ? WHERE id = ?", (str(error), event["id"]))
-            print(f"worker: #{event['id']} commit failed    {error}")
-            continue
-        text = result["text"] if result else "Nothing to commit."
-        reply_to([event], f"{text}\nBackup: {backup}\nChat log: {chat_log}")
-        print(f"worker: #{event['id']} /commit -> {text!r}  backup: {backup}  chat log: {chat_log}")
-        continue
-
-    # Batching: if it's a user message, also claim every other pending user
-    # message, so "hi" / "one more thing" / "actually..." become one run.
-    events = [event]
-    if event["source"] in USER_SOURCES:
-        events += db.execute(f"UPDATE events SET status = 'processing' WHERE {JOINABLE} RETURNING *",
-                             USER_SOURCES).fetchall()
-    events.sort(key=lambda e: e["id"])
-
-    if len(events) == 1:
-        prompt = event["text"]
-    else:
-        prompt = "The user sent several messages. Answer them together:\n" + "\n".join(
-            f"- {e['text']}" for e in events)
-    print(f"worker: {' '.join(f'#{e[0]}' for e in events)} pending -> processing   {prompt!r}")
-
-    if event["source"] in USER_SOURCES:
-        # In a thread, so a side session can answer while this one drains.
-        busy = {"draining": False, "session_id": None, "outbox_ids": set(),
-                "thread": threading.Thread(target=run_turn, args=(event, events, prompt), daemon=True)}
-        busy["thread"].start()
-    else:
-        run_turn(event, events, prompt)
+            side = start(side_turn, sorted(events, key=lambda e: e["id"]))
+    time.sleep(1)
