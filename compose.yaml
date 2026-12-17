@@ -27,6 +27,7 @@ services:
       SITES_URL: ${SITES_URL:-http://127.0.0.1:8080}
       SECRETS_URL: ${SECRETS_URL:-http://127.0.0.1:8081}
       SITES_API: http://sites:8080   # site backends call the sites server here (_notify, _data)
+      MCP_URL: http://mcp:8001/mcp   # the jobs hook asks it what's running (agent/.claude/hooks/jobs.py)
       TZ: ${TZ:-UTC}
     volumes:
       - ./agent:/app/agent

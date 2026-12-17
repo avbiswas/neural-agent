@@ -24,6 +24,9 @@ WORKSPACE_GIT = ROOT / "data" / "workspace.git"
 # a socket. Our MCP server is a separate service the agent calls over HTTP.
 RUNNER = os.environ.get("RUNNER", "127.0.0.1:9000")
 MCP_URL = os.environ.get("MCP_URL", "http://127.0.0.1:8001/mcp")
+# The same server's plain status page of jobs, for the hook that tells the agent
+# what's running (agent/.claude/hooks/jobs.py).
+JOBS_URL = MCP_URL.rsplit("/", 1)[0] + "/jobs"
 
 # Only the built-in tools the agent needs. Leaving out Claude Code's own
 # scheduling/notification tools (CronCreate, ScheduleWakeup, PushNotification...)
@@ -64,13 +67,34 @@ Some actions need the person's approval: they get asked, and your tool call \
 waits for their answer. If they say no, don't try to get the same thing done \
 another way. Tell them what you couldn't do.
 
-You run on a fast model. Hand heavy work (research, coding, building sites or \
-complex HTML, multi-step plans) to the `opus` agent with the Task tool, and do \
-the same whenever the person asks for Opus. It doesn't see this chat: brief it \
-fully (the goal, what the person said, links, constraints). Before you hand \
-off, send a short heads-up with send_message. When it's done, pass its result \
-on. Answer everything else yourself. Timers can run on Opus too: set \
-model="opus" on set_followup or create_schedule when the job needs it."""
+You run on a fast model, and you stay free for the person: never do long work \
+in your own turn. Hand heavy work (research, coding, building sites or complex \
+HTML, multi-step plans, anything over a few minutes) to a job with start_job, on \
+model="opus", and do the same whenever the person asks for Opus. A job is a \
+separate session with your tools and permissions. It doesn't see this chat: \
+write the brief so it stands on its own (the goal, what the person said, links, \
+constraints, what "done" looks like). Give it a budget too: "test on the \
+smallest run that proves it works", and the time it has (time_limit, 30 \
+minutes unless the work needs more). Tell the person in one line that it's \
+started, then end your turn. The harness wakes you when a job finishes or \
+fails, and every 10 minutes while jobs run: then look with job_status, steer \
+with message_job or stop with cancel_job, and tell the person what matters. \
+When a job finishes, check its result before you pass it on. If it failed, \
+tell the person what failed and what it left behind; don't restart it unless \
+they ask. Timers can run on Opus too: set model="opus" on set_followup or \
+create_schedule when the job needs it."""
+
+# Added for a job (start_job): what it is, and what it can't do.
+JOB_NOTE = """[Job #{id}: "{title}". You are a job: a separate session the person's assistant \
+started for this task. You have its tools and permissions, but you can't start jobs. \
+Nobody is watching this session: your final message goes back to the assistant, who \
+checks it and tells the person. Make it a complete report: what you did, what you \
+found, where the files are, and anything that didn't work. You have {limit} minutes; \
+past that you're stopped, so finish (or report where you got to) in time. Messages \
+that start with "[Job #{id}, from the assistant]" come from the assistant while you \
+work.]
+
+"""
 
 
 def read_env_file(*names):
@@ -113,9 +137,10 @@ def agent_env():
         "AGENT_CLAUDE_LOGIN": token,
         "DISABLE_AUTOUPDATER": "1",                # don't install updates into the agent's home
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",    # memory is ours to build, not Claude Code's
-        # Let background subagents run up to 30 min after a turn before
-        # stopping them (Claude Code's default is 10 min).
-        "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000",
+        # No background tasks (subagents or commands that outlive a turn): long
+        # work goes to jobs (start_job), which the harness watches and reports.
+        "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+        "JOBS_URL": JOBS_URL,                      # for the jobs hook (agent/.claude/hooks/jobs.py)
         "MCP_TOOL_TIMEOUT": "600000",              # let `approve` wait for the person (ms)
         # Where the agent's sites are reachable (the sites skill prints links with it).
         "SITES_URL": config.get("SITES_URL", "http://127.0.0.1:8080"),
@@ -178,11 +203,14 @@ def prepare_home():
 
 
 def run_agent(prompt, session_id=None, more_messages=lambda: [], model="sonnet",
-              tools=TOOLS, system=APPEND_SYSTEM_PROMPT, harness=True, extra=(), on_event=None):
+              tools=TOOLS, system=APPEND_SYSTEM_PROMPT, harness=True, extra=(), on_event=None,
+              timeout=1800, cancelled=lambda: False):
     """Run one turn on `model` ('sonnet' or 'opus'). session_id=None starts a
     new session, otherwise resumes it (keep one model per session).
     For site chats (web/sites.py): harness=False leaves out our MCP tools and
     approvals, extra adds CLI arguments, and on_event sees every event live.
+    timeout: seconds before the run is stopped. cancelled(): checked about once
+    a second; True stops the run (a job the agent cancelled).
 
     Steering: while the turn runs we call more_messages() about once a second.
     Any texts it returns are written to the running process, and Claude reads
@@ -228,22 +256,27 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="sonnet",
     threading.Thread(target=read_stdout, daemon=True).start()
 
     send(prompt)
-    # 30 minutes: enough for a long task handed to Opus (see agent/.claude/agents).
     # Monotonic, not the wall clock: time the computer spends asleep doesn't
     # count, so a run that was going when it slept isn't killed on waking.
-    results, last_check, deadline, stdin_open = [], 0, time.monotonic() + 1800, True
+    results, last_check, deadline, stdin_open = [], 0, time.monotonic() + timeout, True
     context_tokens = 0  # size of the conversation at the latest model call
+    stop = None  # why we're stopping it, if we are
     while True:
-        if stdin_open and time.time() - last_check >= 1:
-            for text in more_messages():
-                send(text)
+        if time.time() - last_check >= 1:
+            if stdin_open:
+                for text in more_messages():
+                    send(text)
+            if cancelled():
+                stop = "cancelled"
             last_check = time.time()
         if time.monotonic() > deadline:
+            stop = f"timed out after {timeout // 60} minutes"
+        if stop:
             # Hang up, and the runner kills claude. shutdown() first: close()
             # alone waits for the makefile() streams, so the runner never notices.
             sock.shutdown(socket.SHUT_RDWR)
             sock.close()
-            raise RuntimeError("agent timed out")
+            raise RuntimeError(stop)
         try:
             line = lines.get(timeout=0.2)
         except queue.Empty:
@@ -274,7 +307,8 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="sonnet",
         # The saved session is gone (deleted, or a different machine): start fresh.
         if session_id and "No conversation found" in error:
             print("agent: session not found, starting a new one")
-            return run_agent(prompt, None, more_messages, model, tools, system, harness, extra, on_event)
+            return run_agent(prompt, None, more_messages, model, tools, system, harness, extra, on_event,
+                             timeout, cancelled)
         raise RuntimeError(error)
     usage = [r["usage"] for r in results]
     return {

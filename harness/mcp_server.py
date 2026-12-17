@@ -5,6 +5,8 @@ agent.py), and only this side touches the database.
     send_message                            talk to the person mid-turn
     set_followup / create_schedule           wake yourself up later, once or repeatedly
     list_timers / cancel_timer               see and cancel both
+    start_job / list_jobs / job_status       hand off long work to its own session, and watch it
+    message_job / cancel_job                 steer a running job, or stop it
     check_for_update / request_update        update the harness itself (bin/update)
     approve                                  Claude Code asks it before anything not allowed
 """
@@ -15,8 +17,9 @@ from datetime import datetime, timedelta, timezone
 
 from croniter import croniter
 from mcp.server.mcpserver import MCPServer
+from starlette.responses import PlainTextResponse
 
-from harness import updates
+from harness import jobs, updates
 from harness.db import DB_TIME, connect, last_channel, next_run
 
 server = MCPServer("harness")
@@ -99,6 +102,76 @@ def cancel_timer(timer_id: int) -> str:
     cancelled = connect().execute("""UPDATE timers SET status = 'cancelled'
                                      WHERE id = ? AND status = 'pending'""", (timer_id,)).rowcount
     return f"timer #{timer_id} cancelled" if cancelled else f"no pending timer #{timer_id}"
+
+
+@server.tool()
+def start_job(title: str, brief: str, model: str = "opus", time_limit: int = 30) -> str:
+    """Hand long work to a job: a separate session of you, with your tools and
+    permissions (but it can't start jobs), that runs while you stay free for the
+    person. It doesn't see this chat, so the brief must stand on its own: the
+    goal, what the person said, links, constraints, what "done" looks like, and
+    a budget ("test on the smallest run that proves it works"). title: a few
+    words, for lists. model: 'opus' (default) or 'sonnet'. time_limit: minutes
+    before it's stopped (default 30, at most 120). You're woken when it
+    finishes or fails, and every 10 minutes while it runs."""
+    if model not in ("sonnet", "opus"):
+        return "error: model is 'sonnet' or 'opus'"
+    if not 1 <= time_limit <= jobs.MAX_TIME_LIMIT:
+        return f"error: time_limit is 1 to {jobs.MAX_TIME_LIMIT} minutes"
+    db = connect()
+    job = db.execute("INSERT INTO jobs (title, brief, model, time_limit) VALUES (?, ?, ?, ?) RETURNING id",
+                     (title, brief, model, time_limit)).fetchone()
+    running = db.execute("SELECT count(*) FROM jobs WHERE status = 'running'").fetchone()[0]
+    queued = f" It waits for a free slot ({running} running, at most {jobs.MAX_RUNNING})." \
+        if running >= jobs.MAX_RUNNING else ""
+    return f"job #{job['id']} started ({model}, {time_limit} min).{queued}"
+
+
+@server.tool()
+def list_jobs() -> str:
+    """Your jobs: the ones running or waiting, then the last few that ended."""
+    db = connect()
+    rows = jobs.active(db) + db.execute("""SELECT * FROM jobs WHERE status NOT IN ('pending', 'running')
+                                           ORDER BY id DESC LIMIT 8""").fetchall()
+    return "\n".join(jobs.line(j) for j in rows) or "no jobs"
+
+
+@server.tool()
+def job_status(job_id: int, lines: int = 40) -> str:
+    """One job: its state, how long it has run, its brief, its result if it's
+    over, and the last `lines` lines of its log (each step it took)."""
+    return jobs.status(connect(), job_id, max(1, min(lines, 400)))
+
+
+@server.tool()
+def message_job(job_id: int, text: str) -> str:
+    """Send a running job a message: a correction, more detail, "wrap up now".
+    It reads it at its next step."""
+    db = connect()
+    job = db.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if job is None or job["status"] not in ("pending", "running"):
+        return f"job #{job_id} isn't running"
+    db.execute("INSERT INTO job_messages (job_id, text) VALUES (?, ?)",
+               (job_id, f"[Job #{job_id}, from the assistant] {text}"))
+    return f"sent to job #{job_id}"
+
+
+@server.tool()
+def cancel_job(job_id: int) -> str:
+    """Stop a job that's running or waiting. What it already wrote stays."""
+    db = connect()
+    if db.execute("UPDATE jobs SET status = 'cancelled', ended_at = CURRENT_TIMESTAMP, result = 'cancelled' "
+                  "WHERE id = ? AND status = 'pending'", (job_id,)).rowcount:
+        return f"job #{job_id} cancelled before it started"
+    if db.execute("UPDATE jobs SET cancel = 1 WHERE id = ? AND status = 'running'", (job_id,)).rowcount:
+        return f"job #{job_id} is being stopped"
+    return f"job #{job_id} isn't running"
+
+
+@server.custom_route("/jobs", methods=["GET"])
+async def jobs_page(request):
+    """What's running, as plain text, for the hook (agent/.claude/hooks/jobs.py)."""
+    return PlainTextResponse(jobs.overview(connect()))
 
 
 @server.tool()

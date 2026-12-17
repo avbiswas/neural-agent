@@ -14,7 +14,7 @@ This is the repo for the Neural Breakdown video on building an always-on agent f
 - Private web pages on your Tailscale network, each with a chat button to ask about the page or change it.
 - Approvals: anything that writes to outside systems (`git push`, deploys...) asks you first, with Approve / Deny buttons on Telegram.
 - Secrets: a private page for your API keys; the agent uses them one command at a time, and never sees the values in its output.
-- Sonnet for everyday chat, handing heavy work (research, coding, sites) to an Opus subagent (feel free to configure this)
+- Sonnet for everyday chat, handing heavy work (research, coding, sites) to Opus jobs that run on their own while the chat stays free: you hear when one finishes, and every failure is reported to you (feel free to configure this)
 - Backed up to two private GitHub repos through a GitHub App you own: its workspace (reviewed and committed hourly by the agent) and your conversations.
 - Isolated: the agent runs in its own container with only the Claude login and the keys you give it. Nothing is published to the internet.
 

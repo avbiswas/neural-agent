@@ -46,8 +46,31 @@ CREATE TABLE IF NOT EXISTS approvals (
     shown      INTEGER NOT NULL DEFAULT 0,    -- the channel has put it in front of the person
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS jobs (                 -- long work the chat hands off (start_job)
+    id         INTEGER PRIMARY KEY,
+    title      TEXT NOT NULL,
+    brief      TEXT NOT NULL,                 -- the whole task: the job doesn't see the chat
+    model      TEXT NOT NULL DEFAULT 'opus',
+    time_limit INTEGER NOT NULL DEFAULT 30,   -- minutes
+    status     TEXT NOT NULL DEFAULT 'pending',  -- pending -> running -> done | failed | cancelled
+    cancel     INTEGER NOT NULL DEFAULT 0,    -- cancel_job asks; the worker stops it
+    session_id TEXT,
+    result     TEXT,                          -- its final message, or why it failed
+    cost_usd   REAL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at TEXT,
+    ended_at   TEXT
+);
+CREATE TABLE IF NOT EXISTS job_messages (         -- message_job: read by the running job
+    id         INTEGER PRIMARY KEY,
+    job_id     INTEGER NOT NULL,
+    text       TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending',  -- pending -> sent
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 DB_TIME = "%Y-%m-%d %H:%M:%S"  # how SQLite's CURRENT_TIMESTAMP writes UTC
+JOB_LOGS = DB_PATH.parent / "jobs"  # one log per job: <id>.log (worker writes, job_status reads)
 
 
 def next_run(cron):
