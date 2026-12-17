@@ -29,6 +29,12 @@ backup. Editing it changes nothing: use the schedule tools.
 @memory/instructions.md
 @memory/index.md
 
+## Running Claude Code yourself
+`claude -p "..." --permission-mode auto` works from your terminal, on the same login. Run it from
+this folder (/app/agent) so it gets your skills, settings and CLAUDE.md. It doesn't have the
+harness's tools (send_message, approvals), so anything that needs the person's approval is
+refused there: do that in your own session. Never print or pass on $AGENT_CLAUDE_LOGIN.
+
 ## Installing tools
 This container is your sandbox: install what you need. Put tools in ~/.local/bin
 (or use the tool's own installer, e.g. `curl -L https://fly.io/install.sh | sh`;

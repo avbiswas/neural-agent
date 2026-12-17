@@ -1,0 +1,20 @@
+#!/bin/sh
+# `claude` as the agent runs it from its own terminal. The harness puts this file's folder first
+# on the agent's PATH (agent_env); the harness itself runs the real claude directly (runner.py).
+#
+# Claude Code keeps its login (CLAUDE_CODE_OAUTH_TOKEN) out of every command it runs, so a
+# `claude -p` the agent started would not be logged in. The harness also passes the login as
+# AGENT_CLAUDE_LOGIN, which does get through, and this hands it to the real claude. It also drops
+# the variables of the session that started it, so the new one is a session of its own.
+# Owned by root, so the agent can't change it.
+for name in $(env | sed -n 's/^\(CLAUDECODE\|CLAUDE_PID\|CLAUDE_EFFORT\|CLAUDE_CODE_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    case "$name" in
+        CLAUDE_CODE_DISABLE_AUTO_MEMORY|CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS) ;;  # the harness's settings: keep
+        *) unset "$name" ;;
+    esac
+done
+if [ -n "$AGENT_CLAUDE_LOGIN" ]; then
+    CLAUDE_CODE_OAUTH_TOKEN=$AGENT_CLAUDE_LOGIN
+    export CLAUDE_CODE_OAUTH_TOKEN
+fi
+exec /home/agent/.local/bin/claude "$@"

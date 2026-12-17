@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[1]           # the repo
 AGENT_HOME = ROOT / "data" / "agent-home"   # the agent's own $HOME (and ~/.claude)
+AGENT_BIN = Path("/usr/local/lib/agent-bin")  # bin/claude, in the image: first on the agent's PATH
 WORKSPACE = ROOT / "agent"                  # where the agent works
 MEMORY = WORKSPACE / "memory"               # its memory across sessions (see agent/CLAUDE.md)
 # The workspace is a git repo, but its history lives here, outside agent/
@@ -97,7 +98,9 @@ def agent_env():
     return {
         # Tools the agent installs go in its own home (a volume), so they
         # survive restarts and image rebuilds without touching the Dockerfile.
-        "PATH": f"{AGENT_HOME}/.local/bin:{AGENT_HOME}/.fly/bin:{os.environ['PATH']}",
+        # First, though, our `claude` for its terminal (bin/claude), when it's there (Docker).
+        "PATH": (f"{AGENT_BIN}:" if (AGENT_BIN / "claude").exists() else "")
+                + f"{AGENT_HOME}/.local/bin:{AGENT_HOME}/.fly/bin:{os.environ['PATH']}",
         "NPM_CONFIG_PREFIX": f"{AGENT_HOME}/.local",   # npm install -g lands there too
         "HOME": str(AGENT_HOME),
         "LANG": os.environ.get("LANG", "en_US.UTF-8"),
@@ -105,6 +108,9 @@ def agent_env():
         "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
         "TZ": os.environ.get("TZ", "UTC"),          # the person's timezone, for "at 6pm"
         "CLAUDE_CODE_OAUTH_TOKEN": token,          # subscription login via `claude setup-token`
+        # The same login, for a `claude` the agent runs itself: Claude Code keeps the one above out
+        # of the commands it runs, and bin/claude turns this one back into it.
+        "AGENT_CLAUDE_LOGIN": token,
         "DISABLE_AUTOUPDATER": "1",                # don't install updates into the agent's home
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",    # memory is ours to build, not Claude Code's
         # Let background subagents run up to 30 min after a turn before

@@ -17,7 +17,10 @@ SECRETS = Path(os.environ.get("SECRETS_DIR", "/run/agent-secrets"))
 
 
 def mask(text):
-    """Replace the value of every saved secret with ***."""
+    """Replace the value of every saved secret, and of the Claude login, with ***."""
+    login = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")  # the agent's terminal can see it (bin/claude)
+    if len(login) >= 6:
+        text = text.replace(login, "***")
     if SECRETS.is_dir():
         for path in SECRETS.iterdir():
             value = path.read_text().strip()

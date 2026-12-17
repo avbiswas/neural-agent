@@ -45,6 +45,7 @@ services:
       <<: *harness-env
       RUNNER: runner:9000
       MCP_URL: http://mcp:8001/mcp
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}  # only to mask it in the log (history.py)
     volumes:
       - harness-data:/app/data  # also holds the GitHub app's key (data/github-app.json)
       - ./agent:/app/agent    # to read memory sizes after a dream

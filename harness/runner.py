@@ -10,6 +10,7 @@ claude's stdin (the turn is over); hanging up cancels it, tools and all.
 """
 import json
 import os
+import shutil
 import signal
 import socket
 import socketserver
@@ -20,13 +21,15 @@ from harness.agent import WORKSPACE, agent_env, prepare_home
 from harness.backends import supervise
 
 HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")  # 0.0.0.0 in Docker (compose network only)
+# The real claude, found on our own PATH, not the agent's: there `claude` is bin/claude, for its terminal.
+CLAUDE = shutil.which("claude") or "claude"
 
 
 class Run(socketserver.StreamRequestHandler):
     def handle(self):
         args = json.loads(self.rfile.readline())
         prepare_home()
-        claude = subprocess.Popen(["claude", *args], cwd=WORKSPACE, env=agent_env(),
+        claude = subprocess.Popen([CLAUDE, *args], cwd=WORKSPACE, env=agent_env(),
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   start_new_session=True)  # its own group, so we can kill its tools too
         print(f"runner: claude started (pid {claude.pid})")
