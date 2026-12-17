@@ -1,10 +1,16 @@
+import json
 import threading
 import time
 from datetime import datetime
 
 from harness import jobs
 from harness.db import JOB_LOGS, connect, last_channel
-from harness.agent import JOB_NOTE, run_agent
+from harness.agent import CHAT_SYSTEM_PROMPT, JOB_NOTE, JOB_SYSTEM_PROMPT, APPEND_SYSTEM_PROMPT, run_agent
+
+# The jobs hook (agent/.claude/hooks/jobs.py): only the chat gets it, so only the
+# chat is told what's running (not timers, site chats, or a `claude` run in the terminal).
+JOBS_HOOK = json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [{
+    "type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/jobs.py"', "timeout": 10}]}]}})
 from harness.commit import commit
 from harness.dream import dream
 from harness.history import backup as backup_history, log, log_sent
@@ -205,7 +211,9 @@ def run_turn(event, events, prompt):
         # runs on the model it was set with. Your messages can join a chat turn,
         # but not the quiet job check, whose reply nobody gets.
         result = run_agent(prompt, session_id, (lambda: claim_joinable(events)) if chat and deliver else (lambda: []),
-                           model=event["model"] or "sonnet", on_event=on_event)
+                           model=event["model"] or "sonnet", on_event=on_event,
+                           system=CHAT_SYSTEM_PROMPT if chat else APPEND_SYSTEM_PROMPT,
+                           extra=["--settings", JOBS_HOOK] if chat else [])
     except Exception as error:
         if not chat:
             flag_background_messages(event, sent, outbox_before)
@@ -238,6 +246,9 @@ def run_turn(event, events, prompt):
         log(event["source"], "\n".join(e["text"] for e in events), reply)
     elif chat:  # job news: logged too, so "what did that job say?" can be looked up
         log(f"the harness ({event['source']})", event["text"], reply)
+        theirs = [e for e in events if e["source"] in USER_SOURCES]  # what the person sent meanwhile
+        if theirs:
+            log(theirs[0]["source"], "\n".join(e["text"] for e in theirs), reply)
     elif event["source"] == "site":  # something the person did on a page: the chat should know
         log("site", event["text"], reply)
     print(f"worker: {ids} processing -> done      reply={reply!r}")
@@ -247,9 +258,14 @@ def run_turn(event, events, prompt):
 
 
 def job_log(job, text):
-    """One line in the job's log (data/jobs/<id>.log), which job_status shows."""
-    with open(JOB_LOGS / f"{job['id']}.log", "a") as file:
-        file.write(f"{datetime.now():%H:%M:%S} {text}\n")
+    """One line in the job's log (data/jobs/<id>.log), which job_status shows.
+    Best effort: a log that can't be written never stops the job or its report."""
+    try:
+        JOB_LOGS.mkdir(parents=True, exist_ok=True)
+        with open(JOB_LOGS / f"{job['id']}.log", "a") as file:
+            file.write(f"{datetime.now():%H:%M:%S} {text}\n")
+    except OSError as error:
+        print(f"worker: job #{job['id']} log: {error}")
 
 
 def describe_event(e):
@@ -276,11 +292,71 @@ def describe_event(e):
     return lines
 
 
+def job_failed(job, error, status="failed"):
+    """A job ended without finishing: record it, tell the person, wake the chat.
+    (A cancel came from the chat itself, so only the record.)"""
+    db.execute("UPDATE jobs SET status = ?, result = ?, ended_at = CURRENT_TIMESTAMP WHERE id = ?",
+               (status, str(error), job["id"]))
+    print(f"worker: job #{job['id']} {status}    {error}")
+    if status == "failed":
+        notify(f'Job #{job["id"]} "{job["title"]}" failed: {error}. Whatever it wrote so far is still there.',
+               job["title"])
+        db.execute("INSERT INTO events (source, text) VALUES ('job', ?)", (
+            f'[From the harness: job #{job["id"]} "{job["title"]}" failed: {error}. The person has '
+            f"already been told that much. Look at job_status {job['id']} to see how far it got, and tell "
+            f"them in a few lines what it left behind and what's missing. Don't restart it unless they ask.]",))
+    job_log(job, f"{status}: {error}")
+
+
+def undelivered(job):
+    """Messages (message_job) that arrived after the job had finished its work:
+    it never read them. They're marked, and returned for the chat to hear."""
+    rows = db.execute("""UPDATE job_messages SET status = 'undelivered'
+                         WHERE job_id = ? AND status = 'pending' RETURNING text""", (job["id"],)).fetchall()
+    return [row["text"] for row in rows]
+
+
 def run_job(job):
     """Run one job to the end: its own session, with the chat's tools and
     permissions except start_job. Then the chat hears how it went; a failure
-    also goes straight to the person."""
-    JOB_LOGS.mkdir(parents=True, exist_ok=True)
+    also goes straight to the person. Whatever goes wrong in here, the job
+    never stays 'running' and nobody is left uninformed."""
+    try:
+        finished = run_job_session(job)
+    except Exception as error:
+        try:
+            job_failed(job, "cancelled" if str(error) == "cancelled" else error,
+                       "cancelled" if str(error) == "cancelled" else "failed")
+        except Exception as again:  # even the database failed: at least say so in the log
+            print(f"worker: job #{job['id']} failed ({error}), and recording it failed too: {again}")
+        return
+    result, late = finished
+    try:
+        job_done(job, result, late)
+    except Exception as error:  # it worked, but we couldn't record it: still say so
+        print(f"worker: job #{job['id']} finished, but recording it failed: {error}")
+        notify(f'Job #{job["id"]} "{job["title"]}" finished, but the harness couldn\'t pass its report on '
+               f"({error}). Ask me for job_status {job['id']}.", job["title"])
+
+
+def job_done(job, result, late):
+    """Record a finished job and wake the chat with its report."""
+    db.execute("""UPDATE jobs SET status = 'done', result = ?, cost_usd = ?, ended_at = CURRENT_TIMESTAMP
+                  WHERE id = ?""", (result["text"], result["cost_usd"], job["id"]))
+    unread = ("\n\nIt finished before reading these messages you sent it:\n" + "\n".join(f"- {t}" for t in late)
+              if late else "")
+    db.execute("INSERT INTO events (source, text) VALUES ('job', ?)", (
+        f'[From the harness: job #{job["id"]} "{job["title"]}" finished '
+        f"(${result['cost_usd']:.2f}). Its report is below: it came from the job, not from the person. "
+        f"Check it before you pass it on (open what it says it made), then tell the person what they "
+        f"need to know. Your reply reaches them.]{unread}\n\n{result['text']}",))
+    print(f"worker: job #{job['id']} done    cost=${result['cost_usd']:.4f}")
+    job_log(job, f"done (${result['cost_usd']:.2f})")
+
+
+def run_job_session(job):
+    """The job's claude run. Returns (result, messages it never read); raises if it
+    failed, timed out or was cancelled."""
     job_log(job, f"started [{job['model']}, {job['time_limit']} min]: {short(job['brief'], 500)}")
     print(f"worker: job #{job['id']} started   {job['title']!r} [{job['model']}, {job['time_limit']} min]")
     outbox_before = db.execute("SELECT coalesce(max(id), 0) FROM outbox").fetchone()[0]
@@ -307,37 +383,13 @@ def run_job(job):
     try:
         result = run_agent(JOB_NOTE.format(id=job["id"], title=job["title"], limit=job["time_limit"])
                            + job["brief"], None, messages, model=job["model"], on_event=on_event,
-                           timeout=job["time_limit"] * 60, cancelled=cancelled,
+                           system=JOB_SYSTEM_PROMPT, timeout=job["time_limit"] * 60, cancelled=cancelled,
                            extra=["--disallowedTools", "mcp__harness__start_job"])
-    except Exception as error:
+    finally:  # what it sent the person, whatever happened: the chat hears of it
         flag_unseen(sent, outbox_before)
         for text in sent:
             log_sent(job["title"], text, by=f"job #{job['id']}")
-        status = "cancelled" if str(error) == "cancelled" else "failed"
-        db.execute("UPDATE jobs SET status = ?, result = ?, ended_at = CURRENT_TIMESTAMP WHERE id = ?",
-                   (status, str(error), job["id"]))
-        job_log(job, f"{status}: {error}")
-        print(f"worker: job #{job['id']} {status}    {error}")
-        if status == "failed":
-            notify(f'Job #{job["id"]} "{job["title"]}" failed: {error}. Whatever it wrote so far is still there.',
-                   job["title"])
-            db.execute("INSERT INTO events (source, text) VALUES ('job', ?)", (
-                f'[From the harness: job #{job["id"]} "{job["title"]}" failed: {error}. The person has '
-                f"already been told that much. Look at job_status {job['id']} to see how far it got, and tell "
-                f"them in a few lines what it left behind and what's missing. Don't restart it unless they ask.]",))
-        return
-    flag_unseen(sent, outbox_before)
-    for text in sent:
-        log_sent(job["title"], text, by=f"job #{job['id']}")
-    db.execute("""UPDATE jobs SET status = 'done', result = ?, cost_usd = ?, ended_at = CURRENT_TIMESTAMP
-                  WHERE id = ?""", (result["text"], result["cost_usd"], job["id"]))
-    job_log(job, f"done (${result['cost_usd']:.2f})")
-    print(f"worker: job #{job['id']} done    cost=${result['cost_usd']:.4f}")
-    db.execute("INSERT INTO events (source, text) VALUES ('job', ?)", (
-        f'[From the harness: job #{job["id"]} "{job["title"]}" finished '
-        f"(${result['cost_usd']:.2f}). Its report is below: it came from the job, not from the person. "
-        f"Check it before you pass it on (open what it says it made), then tell the person what they "
-        f"need to know. Your reply reaches them.]\n\n{result['text']}",))
+    return result, undelivered(job)
 
 
 def job_check():
@@ -355,7 +407,7 @@ def job_check():
         return
     db.execute("INSERT INTO events (source, text) VALUES ('job-check', ?)", (
         f"[From the harness: the {jobs.CHECK_EVERY}-minute check while jobs run.]\n{jobs.overview(db)}\n\n"
-        "Look at each with job_status. If one is stuck, going the wrong way or about to run out of time, "
+        "Look at each with job_status (lines=15 is usually enough). If one is stuck, going the wrong way or about to run out of time, "
         "steer it (message_job) or stop it (cancel_job). Nobody is waiting for your final message: tell "
         "the person only what they'd want to hear now, with send_message. Usually that's nothing.",))
 
@@ -366,10 +418,14 @@ def fail_maintenance(event, error):
     text = event["text"].strip()
     before = db.execute("SELECT status, reply FROM events WHERE trim(text) = ? AND id < ? ORDER BY id DESC LIMIT 1",
                         (text, event["id"])).fetchone()
-    db.execute("UPDATE events SET status = 'failed', reply = ? WHERE id = ?", (str(error), event["id"]))
     print(f"worker: #{event['id']} {text} failed    {error}")
+    what = "Backing up your agent's files (/commit)" if text == "/commit" else "Updating memory (/dream)"
+    if event["source"] in USER_SOURCES:  # they asked: they always get an answer, on their channel
+        reply_to([event], f"{what} failed: {error}")
+        db.execute("UPDATE events SET status = 'failed' WHERE id = ?", (event["id"],))
+        return
+    db.execute("UPDATE events SET status = 'failed', reply = ? WHERE id = ?", (str(error), event["id"]))
     if not (before and before["status"] == "failed" and before["reply"] == str(error)):
-        what = "Backing up your agent's files (/commit)" if text == "/commit" else "Updating memory (/dream)"
         notify(f"{what} failed: {error}. I'll tell you again only if the error changes.", text)
 
 
@@ -441,10 +497,8 @@ recovered = db.execute("UPDATE events SET status = 'pending' WHERE status = 'pro
 if recovered:
     print(f"worker: recovered {recovered} event(s) left processing by a previous run")
 # A job can't be picked up again (its session died with the old worker): it failed.
-for job in db.execute("""UPDATE jobs SET status = 'failed', result = 'stopped: the harness restarted',
-                         ended_at = CURRENT_TIMESTAMP WHERE status = 'running' RETURNING *""").fetchall():
-    notify(f'Job #{job["id"]} "{job["title"]}" was stopped because the harness restarted. '
-           "Whatever it wrote so far is still there.", job["title"])
+for job in db.execute("SELECT * FROM jobs WHERE status = 'running'").fetchall():
+    job_failed(dict(job), "stopped because the harness restarted")
 
 print("worker: waiting for events...")
 

@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 from croniter import croniter
 from mcp.server.mcpserver import MCPServer
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
 
 from harness import jobs, updates
@@ -170,8 +171,9 @@ def cancel_job(job_id: int) -> str:
 
 @server.custom_route("/jobs", methods=["GET"])
 async def jobs_page(request):
-    """What's running, as plain text, for the hook (agent/.claude/hooks/jobs.py)."""
-    return PlainTextResponse(jobs.overview(connect()))
+    """What's running, as plain text, for the hook (agent/.claude/hooks/jobs.py).
+    In a thread: sqlite blocks, and this server's other tools (approve) must keep going."""
+    return PlainTextResponse(await run_in_threadpool(lambda: jobs.overview(connect())))
 
 
 @server.tool()

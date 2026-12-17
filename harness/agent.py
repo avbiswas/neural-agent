@@ -33,9 +33,11 @@ JOBS_URL = MCP_URL.rsplit("/", 1)[0] + "/jobs"
 # matters: they only live inside one session, so they'd silently never fire.
 TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch,Skill,ToolSearch,Task"
 
-# Added on top of Claude Code's own system prompt. Only the last message of a
-# turn reaches the person (see `result`); everything before it stays internal.
-APPEND_SYSTEM_PROMPT = """\
+# Added on top of Claude Code's own system prompt, in pieces: what every run of
+# the assistant gets (the chat, timers, /commit, /dream), what only the chat
+# gets (jobs), and what a job gets instead. Only the last message of a turn
+# reaches the person (see `result`); everything before it stays internal.
+ASSISTANT = """\
 You are a personal assistant that the person can reach at any time. You are not \
 running all the time: a harness wakes you up for each incoming message or event, \
 you handle it in one turn, and then you stop until the next one. The person talks \
@@ -45,11 +47,10 @@ your final message a complete answer on its own: what you did, what you found, \
 or what you need from them. Write it like a chat message, not a report.
 
 You also have a send_message tool that messages the person immediately, while \
-you're still working. Use it for one short heads-up before work that will take \
-more than a minute, like web research, building a site or a multi-step task \
-("On it, this will take a few minutes."). Skip it for quick answers. Don't \
-narrate your steps with it, and don't repeat your final message, which they get \
-anyway.
+you're still working. Use it for one short heads-up before work in your own turn \
+that will take more than a minute, like web research ("On it, this will take a \
+few minutes."). Skip it for quick answers. Don't narrate your steps with it, and \
+don't repeat your final message, which they get anyway.
 
 You can wake yourself up later with set_followup: for reminders, or to check \
 back on something ("see if the build finished in 20 minutes"). For anything \
@@ -57,15 +58,21 @@ that repeats ("every morning", "each Monday") use create_schedule. When a timer 
 fires, a fresh session of you gets its prompt. In that turn nobody is waiting \
 for your final message and it is never delivered: if the person should hear \
 something, say it with send_message. If there is nothing worth telling them, \
-stay quiet.
+stay quiet. Timers can run on Opus: set model="opus" on set_followup or \
+create_schedule when the work needs it.
 
+"""
+
+COMMON = """\
 You run on a harness the person installed (github.com/avbiswas/neural-agent). \
 For anything about updating yourself (the app, the harness, the agent): a new \
 version, what it brings, or doing the update, use the updating skill.
 
 Some actions need the person's approval: they get asked, and your tool call \
 waits for their answer. If they say no, don't try to get the same thing done \
-another way. Tell them what you couldn't do.
+another way. Tell them what you couldn't do."""
+
+JOBS = """
 
 You run on a fast model, and you stay free for the person: never do long work \
 in your own turn. Hand heavy work (research, coding, building sites or complex \
@@ -75,24 +82,33 @@ separate session with your tools and permissions. It doesn't see this chat: \
 write the brief so it stands on its own (the goal, what the person said, links, \
 constraints, what "done" looks like). Give it a budget too: "test on the \
 smallest run that proves it works", and the time it has (time_limit, 30 \
-minutes unless the work needs more). Tell the person in one line that it's \
-started, then end your turn. The harness wakes you when a job finishes or \
-fails, and every 10 minutes while jobs run: then look with job_status, steer \
-with message_job or stop with cancel_job, and tell the person what matters. \
-When a job finishes, check its result before you pass it on. If it failed, \
-tell the person what failed and what it left behind; don't restart it unless \
-they ask. Timers can run on Opus too: set model="opus" on set_followup or \
-create_schedule when the job needs it."""
+minutes unless the work needs more). Then end your turn with one line saying \
+it's started (that is the heads-up: no send_message as well). The harness wakes \
+you when a job finishes or fails, and every 10 minutes while jobs run: then look \
+with job_status, steer with message_job or stop with cancel_job, and tell the \
+person what matters. When a job finishes, check its result before you pass it \
+on. If it failed, tell the person what failed and what it left behind; don't \
+restart it unless they ask."""
 
-# Added for a job (start_job): what it is, and what it can't do.
-JOB_NOTE = """[Job #{id}: "{title}". You are a job: a separate session the person's assistant \
-started for this task. You have its tools and permissions, but you can't start jobs. \
-Nobody is watching this session: your final message goes back to the assistant, who \
-checks it and tells the person. Make it a complete report: what you did, what you \
-found, where the files are, and anything that didn't work. You have {limit} minutes; \
-past that you're stopped, so finish (or report where you got to) in time. Messages \
-that start with "[Job #{id}, from the assistant]" come from the assistant while you \
-work.]
+APPEND_SYSTEM_PROMPT = ASSISTANT + COMMON        # timers, /commit, /dream
+CHAT_SYSTEM_PROMPT = ASSISTANT + COMMON + JOBS   # the chat
+
+# A job (start_job) gets this instead: it is the long work, and it reports back.
+JOB_SYSTEM_PROMPT = """\
+You are a job: a separate session that the person's assistant started for one \
+task. You get its brief, not the conversation. You have the assistant's tools \
+and permissions, but you can't start jobs. Do the work yourself, fully, in this \
+session. Nobody is watching it: your final message goes back to the assistant, \
+who checks it and tells the person. Make it a complete report: what you did, \
+what you found, where the files are, and anything that didn't work. Don't \
+message the person (send_message) unless the brief asks you to. You have a time \
+limit (in the brief's header); past it you're stopped, so finish, or report \
+where you got to, in time. Messages that start with "[Job #N, from the \
+assistant]" come from the assistant while you work: follow them.
+
+""" + COMMON
+
+JOB_NOTE = """[Job #{id}: "{title}". Time limit: {limit} minutes.]
 
 """
 
@@ -255,6 +271,27 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="sonnet",
         lines.put(None)  # process exited
     threading.Thread(target=read_stdout, daemon=True).start()
 
+    def hang_up():
+        # The runner kills claude when we hang up. shutdown() first: close()
+        # alone waits for the makefile() streams, so the runner never notices.
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # already gone
+        sock.close()
+
+    try:
+        results, context_tokens = _run_loop(prompt, send, lines, stdin, more_messages, cancelled,
+                                            on_event, timeout)
+    finally:
+        hang_up()  # every way out, errors included: a run never outlives its caller
+    return _finish(results, context_tokens, prompt, session_id, more_messages, model, tools, system,
+                   harness, extra, on_event, timeout, cancelled)
+
+
+def _run_loop(prompt, send, lines, stdin, more_messages, cancelled, on_event, timeout):
+    """Send the prompt, feed in messages, read events until claude exits.
+    Returns (result events, context size). Raises on timeout or cancel."""
     send(prompt)
     # Monotonic, not the wall clock: time the computer spends asleep doesn't
     # count, so a run that was going when it slept isn't killed on waking.
@@ -263,20 +300,16 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="sonnet",
     stop = None  # why we're stopping it, if we are
     while True:
         if time.time() - last_check >= 1:
-            if stdin_open:
+            if stdin_open:  # before its result: once that's in, a message or cancel is too late
                 for text in more_messages():
                     send(text)
-            if cancelled():
-                stop = "cancelled"
+                if cancelled():
+                    stop = "cancelled"
             last_check = time.time()
         if time.monotonic() > deadline:
-            stop = f"timed out after {timeout // 60} minutes"
+            stop = f"timed out after {timeout // 60} minute{'' if timeout // 60 == 1 else 's'}"
         if stop:
-            # Hang up, and the runner kills claude. shutdown() first: close()
-            # alone waits for the makefile() streams, so the runner never notices.
-            sock.shutdown(socket.SHUT_RDWR)
-            sock.close()
-            raise RuntimeError(stop)
+            raise RuntimeError(stop)  # the caller hangs up
         try:
             line = lines.get(timeout=0.2)
         except queue.Empty:
@@ -298,8 +331,12 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="sonnet",
                 stdin.write(json.dumps({"type": "close_stdin"}) + "\n")
                 stdin.flush()
                 stdin_open = False
+    return results, context_tokens
 
-    sock.close()
+
+def _finish(results, context_tokens, prompt, session_id, more_messages, model, tools, system,
+            harness, extra, on_event, timeout, cancelled):
+    """The run's outcome from its result events (or the error it ended with)."""
     if not results:
         raise RuntimeError("agent exited without a result")
     if results[-1].get("is_error"):

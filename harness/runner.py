@@ -51,7 +51,14 @@ class Run(socketserver.StreamRequestHandler):
             for line in claude.stdout:  # claude -> worker
                 self.wfile.write(line)
         finally:
-            claude.kill()  # the worker hung up (timeout) or claude finished: make sure it's gone
+            # The worker hung up (timeout, cancel) or claude finished: make sure it's
+            # gone, and so is anything it left running (`cmd &`). Its tools are in its
+            # process group; a program that starts its own session (neural-swarm runs)
+            # is on its own, and isn't stopped here.
+            try:
+                os.killpg(claude.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             print(f"runner: claude finished (exit {claude.wait()})")
             try:  # hang up now: to_claude still holds the socket, so closing alone won't
                 self.request.shutdown(socket.SHUT_RDWR)
