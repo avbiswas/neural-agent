@@ -16,7 +16,6 @@ import time
 from pathlib import Path
 
 from harness.engines import Engine, get_engine, resolve_engine_and_model
-from harness.registry import get_agent, get_default_agent
 
 ROOT = Path(__file__).parents[1]             # the repo
 AGENT_HOME = ROOT / "data" / "agent-home"    # the agent's own $HOME
@@ -167,6 +166,8 @@ def agent_env(engine: Engine | str | None = None):
         "SITES_URL": config.get("SITES_URL", "http://127.0.0.1:8080"),
         # The secrets page, for links when the agent needs a key (secrets skill).
         "SECRETS_URL": config.get("SECRETS_URL", "http://127.0.0.1:8081"),
+        # The admin API, so the `agents` CLI/SDK inside the runner can query agents & status.
+        "ADMIN_URL": config.get("ADMIN_URL", "http://127.0.0.1:8082"),
         # Plain `git` in agent/ uses the workspace repo. (No GitHub login: the
         # harness pushes the backup, see commit.py.)
         "GIT_DIR": str(WORKSPACE_GIT),
@@ -211,31 +212,55 @@ def prepare_home(engine: Engine | str | None = None, mcp_url: str = MCP_URL):
             (MEMORY / name).write_text(heading + "\n")
 
 
+def _active_registry(config: dict) -> dict:
+    """Load the shared agent registry from data/agents.json, or from ADMIN_URL
+    in services that don't mount harness-data (like web/sites.py)."""
+    from harness import registry
+    if registry.REGISTRY_PATH.exists():
+        return registry.load_registry()
+    admin_url = config.get("ADMIN_URL")
+    if admin_url:
+        import urllib.request
+        try:
+            with urllib.request.urlopen(f"{admin_url.rstrip('/')}/api/agents", timeout=3.0) as resp:
+                data = json.loads(resp.read().decode())
+                if isinstance(data, dict) and isinstance(data.get("agents"), dict):
+                    return data
+        except Exception:
+            pass
+    return registry.load_registry()
+
+
 def resolve_target(agent_name=None, role=None, engine=None, model=None,
                    system=APPEND_SYSTEM_PROMPT, extra=()):
     """Resolve (Engine, concrete_model, system_prompt, extra_args, profile_name)
     from a named agent in data/agents.json, a role default ('chat', 'dream',
     'commit', 'timer', 'heavy'), or direct engine/model overrides."""
     config = load_config()
+    reg = _active_registry(config)
+    agents = reg.get("agents") or {}
+    defaults = reg.get("defaults") or {}
     profile = None
     profile_name = None
 
     lookup = agent_name or (model if (model and not engine and ":" not in model) else None)
     if lookup:
-        candidate = get_agent(lookup)
+        candidate = agents.get(lookup.strip().lower())
         if candidate and candidate.get("enabled", True):
             profile, profile_name = candidate, lookup.strip().lower()
 
-    if profile is None and not engine and (not model or model in ("default", "chat", "heavy", "dream", "commit", "timer")):
-        effective_role = role or (model if model in ("chat", "heavy", "dream", "commit", "timer") else "chat")
-        default_name = get_default_agent(effective_role)
-        if default_name:
-            profile, profile_name = get_agent(default_name), default_name
+    # 2. Otherwise fall back to the configured default agent for `role` (or chat).
+    if profile is None and not engine and (not model or model in ("default", "chat", "heavy", "dream", "commit", "timer", "sonnet", "opus")):
+        effective_role = role or ("heavy" if model in ("heavy", "opus") else (model if model in ("chat", "dream", "commit", "timer") else "chat"))
+        default_name = defaults.get(effective_role) or defaults.get("chat")
+        candidate = agents.get(default_name) if default_name else None
+        if candidate and candidate.get("enabled", True):
+            profile, profile_name = candidate, default_name
 
     if profile is not None:
         eng, resolved_model = resolve_engine_and_model(
             engine=engine or profile["engine"],
-            model=profile["model"] if (not model or model == profile_name or model in ("default", "chat", "heavy", "dream", "commit", "timer")) else model,
+            model=profile["model"] if (not model or model == profile_name or model in ("default", "chat", "heavy", "dream", "commit", "timer", "sonnet", "opus")) else model,
             config=config,
         )
         combined_system = system

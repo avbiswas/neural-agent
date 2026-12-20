@@ -15,7 +15,7 @@ import shlex
 import time
 import urllib.parse
 
-from harness import registry
+from harness import agent_sdk, registry
 from harness.agent import run_agent
 from harness.engines import ENGINES
 
@@ -254,6 +254,7 @@ def render_page(flash: str = "", error: str = "") -> str:
 
 <script>
 const FORM_TOKEN = {json.dumps(FORM_TOKEN)};
+const BASE = location.pathname.startsWith("/admin") ? "/admin" : "";
 function editAgent(a) {{
   document.getElementById("form-title").textContent = "Edit Agent: " + a.name;
   document.getElementById("f-name").value = a.name;
@@ -275,7 +276,7 @@ async function testAgent(name, btn) {{
   btn.disabled = true;
   out.textContent = "Testing " + name + "...";
   try {{
-    const res = await fetch("/api/test", {{
+    const res = await fetch(BASE + "/api/test", {{
       method: "POST",
       headers: {{"Content-Type": "application/json"}},
       body: JSON.stringify({{token: FORM_TOKEN, name}})
@@ -296,17 +297,28 @@ async function testAgent(name, btn) {{
 
 
 class Admin(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
+    def _route(self) -> tuple[str, dict]:
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path == "/api/agents":
+        path = parsed.path
+        if path == "/admin" or path.startswith("/admin/"):
+            path = path[len("/admin"):] or "/"
+        return path, urllib.parse.parse_qs(parsed.query)
+
+    def do_GET(self):
+        path, qs = self._route()
+        if path == "/api/agents":
             return self.reply_json(registry.load_registry())
-        qs = urllib.parse.parse_qs(parsed.query)
+        if path == "/api/engines":
+            return self.reply_json(agent_sdk.get_engines())
+        if path == "/api/status":
+            return self.reply_json(agent_sdk.get_status())
         self.reply_html(render_page(flash=qs.get("msg", [""])[0], error=qs.get("err", [""])[0]))
 
     def do_POST(self):
+        path, _ = self._route()
         length = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(length).decode()
-        if self.path == "/api/test":
+        if path == "/api/test":
             body = json.loads(raw or "{}")
             if body.get("token") != FORM_TOKEN:
                 return self.reply_json({"ok": False, "error": "Form token expired; reload page."}, 403)
@@ -363,8 +375,10 @@ class Admin(http.server.BaseHTTPRequestHandler):
 
     def redirect(self, msg: str = "", err: str = ""):
         qs = urllib.parse.urlencode({k: v for k, v in [("msg", msg), ("err", err)] if v})
+        ref = urllib.parse.urlparse(self.headers.get("Referer", "")).path
+        base = "/admin" if (ref.startswith("/admin") or self.path.startswith("/admin")) else "/"
         self.send_response(303)
-        self.send_header("Location", f"/?{qs}" if qs else "/")
+        self.send_header("Location", f"{base}?{qs}" if qs else base)
         self.end_headers()
 
     def reply_html(self, body: str, status: int = 200):

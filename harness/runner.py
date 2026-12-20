@@ -19,9 +19,9 @@ import socketserver
 import subprocess
 import threading
 
-from harness.agent import MCP_URL, WORKSPACE, agent_env, prepare_home
+from harness.agent import AGENT_HOME, MCP_URL, WORKSPACE, agent_env, load_config, prepare_home
 from harness.backends import supervise
-from harness.engines import get_engine
+from harness.engines import ENGINES, get_engine
 
 HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")  # 0.0.0.0 in Docker (compose network only)
 
@@ -29,6 +29,12 @@ HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")  # 0.0.0.0 in Docker (compose 
 class Run(socketserver.StreamRequestHandler):
     def handle(self):
         header = json.loads(self.rfile.readline())
+        if isinstance(header, dict) and header.get("type") == "health":
+            config = load_config()
+            engines = {name: eng.health_check(AGENT_HOME, config) for name, eng in ENGINES.items()}
+            self.wfile.write((json.dumps({"ok": True, "engines": engines}) + "\n").encode())
+            self.wfile.flush()
+            return
         if isinstance(header, list):
             engine_name, args, mcp_url = "claude", header, MCP_URL
         else:

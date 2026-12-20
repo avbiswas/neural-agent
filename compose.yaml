@@ -23,10 +23,11 @@ services:
     command: python -m harness.runner
     environment:
       RUNNER_HOST: 0.0.0.0
-      AGENT_ENGINE: ${AGENT_ENGINE:-agy}
+      AGENT_ENGINE: ${AGENT_ENGINE:-}
       AGENT_MODEL: ${AGENT_MODEL:-}
       AGENT_HEAVY_MODEL: ${AGENT_HEAVY_MODEL:-}
       MCP_URL: http://mcp:8001/mcp
+      ADMIN_URL: http://admin:8082
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       SITES_URL: ${SITES_URL:-http://127.0.0.1:8080}
       SECRETS_URL: ${SECRETS_URL:-http://127.0.0.1:8081}
@@ -47,11 +48,12 @@ services:
     command: python -m harness.worker
     environment:
       <<: *harness-env
-      AGENT_ENGINE: ${AGENT_ENGINE:-agy}
+      AGENT_ENGINE: ${AGENT_ENGINE:-}
       AGENT_MODEL: ${AGENT_MODEL:-}
       AGENT_HEAVY_MODEL: ${AGENT_HEAVY_MODEL:-}
       RUNNER: runner:9000
       MCP_URL: http://mcp:8001/mcp
+      ADMIN_URL: http://admin:8082
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}  # only to mask it in the log (history.py)
     volumes:
       - harness-data:/app/data  # also holds the GitHub app's key (data/github-app.json)
@@ -68,6 +70,7 @@ services:
       MCP_HOST: 0.0.0.0
       RUNNER: runner:9000
       MCP_URL: http://mcp:8001/mcp
+      ADMIN_URL: http://admin:8082
     volumes:
       - harness-data:/app/data
       - ./updates:/app/updates    # update requests for the job on your computer (bin/install-updater)
@@ -101,9 +104,10 @@ services:
     command: python -m web.sites
     environment:
       SITES_HOST: 0.0.0.0
-      AGENT_ENGINE: ${AGENT_ENGINE:-agy}
+      AGENT_ENGINE: ${AGENT_ENGINE:-}
       AGENT_MODEL: ${AGENT_MODEL:-}
       AGENT_HEAVY_MODEL: ${AGENT_HEAVY_MODEL:-}
+      ADMIN_URL: http://admin:8082
       RUNNER: runner:9000   # site chats run in the runner, like everything the agent does
       TZ: ${TZ:-UTC}        # local times in the conversation log
     volumes:
@@ -131,6 +135,7 @@ services:
       ADMIN_HOST: 0.0.0.0
       RUNNER: runner:9000
       MCP_URL: http://mcp:8001/mcp
+      ADMIN_URL: http://admin:8082
     volumes:
       - harness-data:/app/data
 

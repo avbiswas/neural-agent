@@ -6,6 +6,7 @@ effect immediately in worker, mcp, scheduler, and runner without restarts.
 import json
 import os
 import re
+import socket
 import time
 from pathlib import Path
 
@@ -15,14 +16,23 @@ REGISTRY_PATH = Path(os.environ.get("AGENTS_CONFIG", Path(__file__).parents[1] /
 AGENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 ROLES = ("chat", "heavy", "dream", "commit", "timer")
 
+CLAUDE_DEFAULTS = {
+    "chat": "claude-sonnet",
+    "heavy": "claude-opus",
+    "dream": "claude-opus",
+    "commit": "claude-sonnet",
+    "timer": "claude-sonnet",
+}
+AGY_DEFAULTS = {
+    "chat": "neon",
+    "heavy": "neon",
+    "dream": "neon",
+    "commit": "neon",
+    "timer": "neon",
+}
+
 DEFAULT_REGISTRY = {
-    "defaults": {
-        "chat": "neon",
-        "heavy": "neon",
-        "dream": "neon",
-        "commit": "neon",
-        "timer": "neon",
-    },
+    "defaults": dict(AGY_DEFAULTS),
     "agents": {
         "neon": {
             "engine": "agy",
@@ -60,18 +70,69 @@ DEFAULT_REGISTRY = {
 }
 
 
+def _probe_runner_engines() -> dict:
+    """Best-effort health probe to runner:9000 (with brief startup retries) so
+    first-boot seeding picks Claude defaults automatically for Claude-only installs."""
+    runner = os.environ.get("RUNNER", "127.0.0.1:9000")
+    try:
+        host, port = runner.split(":")
+        port_num = int(port)
+    except ValueError:
+        return {}
+    for attempt in range(6):
+        try:
+            with socket.create_connection((host, port_num), timeout=2.0) as sock:
+                sock.settimeout(5.0)
+                sock.sendall(b'{"type":"health"}\n')
+                line = sock.makefile("r").readline()
+                engines = (json.loads(line) if line else {}).get("engines") or {}
+                if engines:
+                    return engines
+        except (OSError, ValueError):
+            if attempt < 5:
+                time.sleep(0.5)
+    return {}
+
+
+def _detect_initial_defaults() -> tuple[dict, bool]:
+    """Return (defaults, confident). Only persist on first boot when confident."""
+    explicit = os.environ.get("AGENT_ENGINE", "").strip().lower()
+    if explicit == "claude":
+        return dict(CLAUDE_DEFAULTS), True
+    if explicit == "agy":
+        return dict(AGY_DEFAULTS), True
+    engines = _probe_runner_engines()
+    if engines:
+        agy_ok = bool((engines.get("agy") or {}).get("authenticated"))
+        claude_ok = bool((engines.get("claude") or {}).get("authenticated"))
+        if claude_ok and not agy_ok:
+            return dict(CLAUDE_DEFAULTS), True
+        if agy_ok:
+            return dict(AGY_DEFAULTS), True
+        return dict(AGY_DEFAULTS), False
+    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        return dict(CLAUDE_DEFAULTS), True
+    return dict(AGY_DEFAULTS), False
+
+
 def _copy_default():
-    return json.loads(json.dumps(DEFAULT_REGISTRY))
+    data = json.loads(json.dumps(DEFAULT_REGISTRY))
+    defaults, _ = _detect_initial_defaults()
+    data["defaults"] = defaults
+    return data
 
 
 def load_registry() -> dict:
     """Load data/agents.json, seeding defaults on first access."""
     if not REGISTRY_PATH.exists():
-        data = _copy_default()
-        try:
-            save_registry(data)
-        except OSError:
-            pass  # read-only container (e.g. runner) just uses in-memory defaults
+        data = json.loads(json.dumps(DEFAULT_REGISTRY))
+        defaults, confident = _detect_initial_defaults()
+        data["defaults"] = defaults
+        if confident:
+            try:
+                save_registry(data)
+            except OSError:
+                pass  # read-only container (e.g. runner) just uses in-memory defaults
         return data
     try:
         raw = REGISTRY_PATH.read_text().strip()

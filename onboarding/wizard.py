@@ -18,7 +18,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from harness import github
+from harness import github, registry
 from onboarding import restore
 
 PROJECT = Path("/project")       # the folder with compose.yaml, mounted in by ./setup
@@ -334,6 +334,10 @@ def cli():
         choose_repos(new.get("TZ") or env.get("TZ"))
 
     write_env(new)
+    if new.get("AGENT_ENGINE") == "claude":
+        registry.set_defaults(registry.CLAUDE_DEFAULTS)
+    elif new.get("AGENT_ENGINE") == "agy":
+        registry.set_defaults(registry.AGY_DEFAULTS)
     prepare_folders()
     print("\n✓ Saved. Starting your agent...")
     return True
@@ -397,6 +401,8 @@ class Wizard(github.Setup):  # the GitHub app pages (/github, /created, /install
             if body.get("restore") and app:
                 print("\n".join(restore.restore(app, self.pending.get("TZ") or read_env().get("TZ"), body["restore"])))
             write_env(self.pending)
+            if self.pending.get("CLAUDE_CODE_OAUTH_TOKEN") and not read_env().get("AGENT_ENGINE"):
+                registry.set_defaults(registry.CLAUDE_DEFAULTS)
             prepare_folders()
             answer = {"ok": True}
         else:

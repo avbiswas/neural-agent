@@ -112,3 +112,18 @@ class ClaudeEngine(Engine):
 
     def session_not_found(self, error: str) -> bool:
         return "No conversation found" in error
+
+    def known_models(self) -> list[str]:
+        return ["sonnet", "opus", "haiku"]
+
+    def health_check(self, agent_home: Path, config: dict) -> dict:
+        import shutil
+        installed = shutil.which(self.binary) is not None
+        has_token = bool(config.get("CLAUDE_CODE_OAUTH_TOKEN"))
+        if not installed:
+            return {"installed": False, "authenticated": False, "detail": "claude binary not found"}
+        return {
+            "installed": True,
+            "authenticated": has_token,
+            "detail": "CLAUDE_CODE_OAUTH_TOKEN set" if has_token else "CLAUDE_CODE_OAUTH_TOKEN not set",
+        }

@@ -160,3 +160,30 @@ class AgyEngine(Engine):
     def session_not_found(self, error: str) -> bool:
         lower = error.lower()
         return "not found" in lower or "unknown conversation" in lower or "no conversation" in lower
+
+    def known_models(self) -> list[str]:
+        return [
+            "gemini-4-neon-medium",
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-4-neon-low",
+            "gemini-4-carbon-medium",
+            "gemini-4-carbon-high",
+            "gemini-4-hydrogen-medium",
+            "gemini-pro-orchestrator-neon",
+        ]
+
+    def health_check(self, agent_home: Path, config: dict) -> dict:
+        import os
+        import shutil
+        import subprocess
+        if shutil.which(self.binary) is None:
+            return {"installed": False, "authenticated": False, "detail": "agy binary not found"}
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(agent_home), **self.env({}, config)}
+        try:
+            res = subprocess.run([self.binary, "login", "--status"], env=env,
+                                 capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"installed": True, "authenticated": False, "detail": str(exc)}
+        detail = (res.stdout or res.stderr).strip().splitlines()[0] if (res.stdout or res.stderr).strip() else ""
+        return {"installed": True, "authenticated": res.returncode == 0, "detail": detail or ("signed in" if res.returncode == 0 else "not signed in")}

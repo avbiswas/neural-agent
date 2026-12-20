@@ -23,6 +23,8 @@ agent/*
 !agent/.gitkeep
 !agent/CLAUDE.md
 !agent/.claude/
+!agent/AGENTS.md
+!agent/.agents/
 
 # macOS
 .DS_Store

@@ -20,7 +20,7 @@ from mcp.server.mcpserver import MCPServer
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
 
-from harness import jobs, registry, updates
+from harness import agent_sdk, jobs, registry, updates
 from harness.agent import run_agent
 from harness.db import DB_TIME, connect, last_channel, next_run
 
@@ -59,6 +59,31 @@ def list_agents() -> str:
         desc = f" — {cfg['description']}" if cfg.get("description") else ""
         lines.append(f"- {name} ({cfg['engine']}:{cfg['model']}){desc}")
     defaults = ", ".join(f"{role}={target}" for role, target in reg["defaults"].items() if target)
+    if defaults:
+        lines.append(f"Defaults: {defaults}")
+    return "\n".join(lines)
+
+
+@server.tool()
+def list_engines() -> str:
+    """List available agent engines (e.g. agy, claude), their default models,
+    aliases, and known model slugs."""
+    lines = ["Available engines:"]
+    for name, info in agent_sdk.get_engines().items():
+        lines.append(f"- {name} (default: {info['default_model']}; models: {', '.join(info['models'])})")
+    return "\n".join(lines)
+
+
+@server.tool()
+def agent_status() -> str:
+    """Check live reachability and authentication status for the runner, every
+    engine, and every configured agent."""
+    st = agent_sdk.get_status()
+    lines = [f"Runner: {'reachable' if st['runner_ok'] else 'unreachable (' + st['runner_error'] + ')'}"]
+    for name, info in st["agents"].items():
+        state = "reachable" if info["reachable"] else "unavailable"
+        lines.append(f"- {name} ({info['engine']}:{info['model']}): {state} ({info['detail']})")
+    defaults = ", ".join(f"{r}={t}" for r, t in st["defaults"].items() if t)
     if defaults:
         lines.append(f"Defaults: {defaults}")
     return "\n".join(lines)

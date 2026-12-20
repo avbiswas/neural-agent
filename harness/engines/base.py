@@ -65,3 +65,13 @@ class Engine(ABC):
     def session_not_found(self, error: str) -> bool:
         """True if an error indicates the resumed session no longer exists."""
         return False
+
+    def known_models(self) -> list[str]:
+        """Suggested model slugs for this engine."""
+        return sorted(set(self.model_aliases.values()) | ({self.default_model} if self.default_model else set()))
+
+    def health_check(self, agent_home: Path, config: dict) -> dict:
+        """Return {'installed': bool, 'authenticated': bool, 'detail': str}."""
+        import shutil
+        installed = shutil.which(self.binary) is not None
+        return {"installed": installed, "authenticated": installed, "detail": "ok" if installed else f"{self.binary} not found"}
