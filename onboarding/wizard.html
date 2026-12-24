@@ -33,12 +33,19 @@
 <h1>Set up your agent</h1>
 <p class="lead">Five steps, about 15 minutes. Each one is checked as you go.</p>
 
-<section class="step" id="s-claude"><h2><span class="num"><span>1</span></span>Claude login</h2>
+<section class="step" id="s-claude"><h2><span class="num"><span>1</span></span>Agent login</h2>
+  <select id="engine"><option value="claude">Claude</option><option value="codex">OpenAI Codex</option></select>
+  <div id="codex-login" hidden>
+    <p>From the project folder in another terminal, sign in once with
+    <code>docker compose run --rm --no-deps -e HOME=/app/data/agent-home runner codex login --device-auth</code></p>
+    <button data-check="codex">Check Codex login</button>
+  </div>
+  <div id="claude-login">
   <p class="already" hidden>Already set. Paste a new token below only to replace it.</p>
   <ol><li>In the terminal on your server (or any computer with Claude Code), run <code>claude setup-token</code>.</li>
       <li>Open the link it shows, log in with your Claude account (Pro or Max), and paste the code back there.</li>
       <li>It prints a token starting with <code>sk-ant-oat</code>. Paste it here.</li></ol>
-  <div class="row"><input id="claude" placeholder="sk-ant-oat01-…" autocomplete="off"><button data-check="claude">Check</button></div>
+  <div class="row"><input id="claude" placeholder="sk-ant-oat01-…" autocomplete="off"><button data-check="claude">Check</button></div></div>
   <div class="msg"></div></section>
 
 <section class="step" id="s-telegram"><h2><span class="num"><span>2</span></span>Telegram</h2>
@@ -102,13 +109,22 @@
 </main>
 <script>
 const state = /*STATE*/{};
-const done = {claude: state.claude, telegram: state.telegram, chat: state.telegram, tz: false, tailscale: state.tailscale};
+const engine = document.getElementById("engine");
+if (state.engine === "agy") engine.add(new Option("Keep Antigravity", "agy"));
+if (state.engine) engine.value = state.engine;
+engine.onchange = () => {
+  document.getElementById("codex-login").hidden = engine.value !== "codex";
+  document.getElementById("claude-login").hidden = engine.value !== "claude";
+  document.querySelector("#s-claude .msg").textContent = "";
+  mark();
+};
+const done = {agy: state.engine === "agy", codex: state.codex, claude: state.claude, telegram: state.telegram, chat: state.telegram, tz: false, tailscale: state.tailscale};
 
 function mark() {
-  for (const [id, ok] of Object.entries({claude: done.claude, telegram: done.telegram && done.chat, tz: done.tz,
+  for (const [id, ok] of Object.entries({claude: done[engine.value], telegram: done.telegram && done.chat, tz: done.tz,
                                          tailscale: done.tailscale, github: state.github}))
     document.getElementById("s-" + id).classList.toggle("done", !!ok);
-  document.getElementById("finish").disabled = !(done.claude && done.telegram && done.chat && done.tz && done.tailscale);
+  document.getElementById("finish").disabled = !(done[engine.value] && done.telegram && done.chat && done.tz && done.tailscale);
 }
 for (const id of ["claude", "telegram", "tailscale"])
   if (state[id]) document.querySelector(`#s-${id} .already`).hidden = false;
@@ -168,6 +184,7 @@ window.addEventListener("focus", githubStatus);
 document.getElementById("tz").value = state.tz || Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const messages = {
+  codex: ["Checking Codex login…", "✓ Signed in to Codex.", "Complete Codex login in your terminal and check again."],
   claude: ["Checking with Claude… (a few seconds)", "✓ Your Claude login works.", "✗ That token doesn't work. Copy the whole line starting with sk-ant-oat."],
   telegram: ["Checking…", "✓ Your bot is ready.", "✗ Telegram doesn't know that token. Copy it again from BotFather."],
   chat: ["Waiting for your message… (up to a minute)", "✓ Found you. Only you can talk to your agent.", "✗ No message came. Send your bot a message, then press again."],
@@ -200,10 +217,10 @@ document.getElementById("finish").onclick = async () => {
   document.getElementById("finish").disabled = true;
   document.getElementById("finish").textContent = restore.length ? "Restoring your agent…" : "Saving…";
   await fetch("/finish", {method: "POST", headers: {"Content-Type": "application/json"},
-                          body: JSON.stringify({restore, workspace: picks.workspace.value, history: picks.history.value})});
+                          body: JSON.stringify({engine: engine.value, restore, workspace: picks.workspace.value, history: picks.history.value})});
   document.getElementById("app").innerHTML = `<div class="done-all"><h1>All set 🎉</h1>
     <p>Your agent is starting. Watch the terminal: it prints your private links in a minute.<br>
     Then say hi to your bot on Telegram.</p></div>`;
 };
-mark();
+engine.onchange();
 </script></body></html>

@@ -12,7 +12,7 @@ few commands and paste a few keys.
 
 | | What for | Cost |
 |---|---|---|
-| **Claude** (Pro or Max) | the brain | your subscription |
+| **Codex**, **Antigravity**, or **Claude** | the brain | your subscription |
 | **Telegram** on your phone | how you talk to it | free |
 | **Tailscale** | so its pages open only on your devices | free |
 | **GitHub** | backups (optional, can be done later) | free |
@@ -76,7 +76,9 @@ The agent runs while your computer is awake and Docker is running.
 
 Each answer is checked right away, so a typo can't slip through.
 
-1. **Claude login.** Setup shows a link: open it, log in to Claude, paste the
+1. **Agent login.** Choose `codex` for OpenAI Codex and follow the device sign-in
+   instructions, or choose `agy` for Antigravity and sign in with Google in terminal setup.
+   For Claude, open the setup link, log in to Claude, paste the
    code back. Then paste the token it prints (starts with `sk-ant-oat`).
 2. **Telegram.** On Telegram, open **@BotFather**, send `/newbot`, choose a
    name and a username ending in `bot`. Paste the token it gives you. Then

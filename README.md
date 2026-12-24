@@ -1,6 +1,6 @@
 # NeuralAgent
 
-A minimal always-on personal agent, built to show how the pieces of an agent that lives on a server fit together: an inbox, timers, memory, permissions and an outbox, around Claude Code as the brain.
+A minimal always-on personal agent, built to show how the pieces of an agent that lives on a server fit together: an inbox, timers, memory, permissions and an outbox, using Antigravity, Claude Code, or OpenAI Codex.
 
 This is the repo for the Neural Breakdown video on building an always-on agent from scratch, based on Anthropic's "Building always-on agents". You can cycle through individual commits of this repo (`stage 1` to `stage 20`) and see how the full project came to life. The stages use a flat file layout, as built in the video; the last commits move the files into folders and add the docs.
 
@@ -17,6 +17,29 @@ This is the repo for the Neural Breakdown video on building an always-on agent f
 - Sonnet for everyday chat, handing heavy work (research, coding, sites) to Opus jobs that run on their own while the chat stays free: you hear when one finishes, and every failure is reported to you (feel free to configure this)
 - Backed up to two private GitHub repos through a GitHub App you own: its workspace (reviewed and committed hourly by the agent) and your conversations.
 - Isolated: the agent runs in its own container with only the Claude login and the keys you give it. Nothing is published to the internet.
+
+## Using OpenAI Codex
+
+Run `./setup`, select `codex`, and follow the device login instructions.
+Setup assigns Codex to every role and stores the login in the persistent agent home.
+On a fresh install, `AGENT_ENGINE=codex` also selects these defaults.
+
+To add Codex alongside existing agents, rebuild the services and sign in from the project folder.
+
+```sh
+docker compose up -d --build
+docker compose exec -e HOME=/app/data/agent-home runner codex login --device-auth
+```
+
+In Admin, create or select an agent with engine `codex` and model `default`
+(defaults to `gpt-5.4`), then assign the roles you want. Use `CODEX_MODEL` and
+`CODEX_HEAVY_MODEL` in `.env` to override the model for default and heavy work.
+An explicit model such as `codex:gpt-5.4` also works per call.
+
+Codex uses workspace-write sandboxing and the harness MCP server. Claude-specific
+approval hooks do not apply. New chat messages wait for the next turn.
+Running Codex jobs cannot accept steering messages. Resumed threads report
+cumulative token usage and the CLI supplies no dollar cost.
 
 ## How it works
 

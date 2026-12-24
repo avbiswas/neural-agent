@@ -10,7 +10,7 @@ cd "$(dirname "$0")"
 
 # .env is the one place for these: values left over in your shell (say, from an
 # earlier manual setup) would otherwise win over it.
-unset AGENT_ENGINE AGENT_MODEL AGENT_HEAVY_MODEL CLAUDE_CODE_OAUTH_TOKEN \
+unset CODEX_MODEL CODEX_HEAVY_MODEL AGENT_ENGINE AGENT_MODEL AGENT_HEAVY_MODEL CLAUDE_CODE_OAUTH_TOKEN \
       TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TS_AUTHKEY TS_HOSTNAME \
       SITES_URL SECRETS_URL COMPOSE_PROJECT_NAME SETUP_PORT TZ
 

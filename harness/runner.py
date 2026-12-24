@@ -29,6 +29,12 @@ HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")  # 0.0.0.0 in Docker (compose 
 class Run(socketserver.StreamRequestHandler):
     def handle(self):
         header = json.loads(self.rfile.readline())
+        if isinstance(header, dict) and header.get("type") == "codex_models":
+            engine = ENGINES["codex"]
+            catalog = engine.model_catalog(AGENT_HOME)
+            reply = {"labels": catalog, "default_model": engine.resolve_model(None, load_config())}
+            self.wfile.write((json.dumps(reply) + "\n").encode())
+            return
         if isinstance(header, dict) and header.get("type") == "health":
             config = load_config()
             engines = {name: eng.health_check(AGENT_HOME, config) for name, eng in ENGINES.items()}
@@ -57,7 +63,11 @@ class Run(socketserver.StreamRequestHandler):
                     msg = json.loads(line)
                 except ValueError:
                     msg = {}
-                if msg.get("type") == "close_stdin":
+                if not engine.streaming_input:
+                    if not proc.stdin.closed:
+                        proc.stdin.write(msg["text"].encode())
+                        proc.stdin.close()
+                elif msg.get("type") == "close_stdin":
                     proc.stdin.close()
                 else:
                     proc.stdin.write(line)

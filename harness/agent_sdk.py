@@ -33,11 +33,15 @@ def _get_json(url: str, timeout: float = 10.0) -> dict | None:
 
 def runner_health(timeout: float = 15.0) -> dict:
     """Query runner:9000 for live engine binary + auth status."""
+    return _runner_request("health", timeout)
+
+
+def _runner_request(kind: str, timeout: float) -> dict:
     host, port = RUNNER.split(":")
     try:
         with socket.create_connection((host, int(port)), timeout=timeout) as sock:
             sock.settimeout(timeout)
-            sock.sendall(b'{"type":"health"}\n')
+            sock.sendall((json.dumps({"type": kind}) + "\n").encode())
             line = sock.makefile("r").readline()
             return json.loads(line) if line else {"ok": False, "error": "empty response from runner", "engines": {}}
     except (OSError, ValueError) as exc:
@@ -61,7 +65,11 @@ def get_engines() -> dict:
         remote = _get_json(f"{ADMIN_URL.rstrip('/')}/api/engines")
         if remote:
             return remote
-    return {
+    return runner_engines()
+
+
+def runner_engines() -> dict:
+    engines = {
         name: {
             "binary": eng.binary,
             "default_model": eng.default_model,
@@ -70,6 +78,12 @@ def get_engines() -> dict:
         }
         for name, eng in sorted(ENGINES.items())
     }
+    catalog = _runner_request("codex_models", 8)
+    labels = catalog.get("labels", {})
+    codex = engines["codex"]
+    codex.update(labels=labels, models=list(labels),
+                 default_model=catalog.get("default_model", codex["default_model"]))
+    return engines
 
 
 def get_status() -> dict:

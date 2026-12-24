@@ -10,6 +10,7 @@ from pathlib import Path
 
 class Engine(ABC):
     name: str = ""
+    streaming_input = True
     binary: str = ""
     default_model: str = ""
     model_aliases: dict[str, str] = {}

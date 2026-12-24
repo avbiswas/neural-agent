@@ -11,9 +11,11 @@ multiple engines can run simultaneously in the same harness.
 from harness.engines.agy import AgyEngine
 from harness.engines.base import Engine
 from harness.engines.claude import ClaudeEngine
+from harness.engines.codex import CodexEngine
 
 ENGINES: dict[str, Engine] = {
     "agy": AgyEngine(),
+    "codex": CodexEngine(),
     "claude": ClaudeEngine(),
 }
 
@@ -26,7 +28,8 @@ def get_engine(name: str | None = None, config: dict | None = None) -> Engine:
     if chosen not in ENGINES:
         available = ", ".join(sorted(ENGINES))
         raise ValueError(f"Unknown engine {chosen!r}. Available: {available}")
-    return ENGINES[chosen]
+    # Codex accumulates thread and message events for a single turn.
+    return CodexEngine() if chosen == "codex" else ENGINES[chosen]
 
 
 def resolve_engine_and_model(engine: str | None = None, model: str | None = None,

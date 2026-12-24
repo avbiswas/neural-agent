@@ -16,6 +16,7 @@ REGISTRY_PATH = Path(os.environ.get("AGENTS_CONFIG", Path(__file__).parents[1] /
 AGENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 ROLES = ("chat", "heavy", "dream", "commit", "timer")
 
+CODEX_DEFAULTS = dict.fromkeys(ROLES, "codex")
 CLAUDE_DEFAULTS = {
     "chat": "claude-sonnet",
     "heavy": "claude-opus",
@@ -34,6 +35,14 @@ AGY_DEFAULTS = {
 DEFAULT_REGISTRY = {
     "defaults": dict(AGY_DEFAULTS),
     "agents": {
+        "codex": {
+            "engine": "codex",
+            "model": "default",
+            "description": "OpenAI Codex CLI.",
+            "system_prompt": "",
+            "extra_args": [],
+            "enabled": True,
+        },
         "neon": {
             "engine": "agy",
             "model": "gemini-4-neon-medium",
@@ -97,6 +106,8 @@ def _probe_runner_engines() -> dict:
 def _detect_initial_defaults() -> tuple[dict, bool]:
     """Return (defaults, confident). Only persist on first boot when confident."""
     explicit = os.environ.get("AGENT_ENGINE", "").strip().lower()
+    if explicit == "codex":
+        return dict(CODEX_DEFAULTS), True
     if explicit == "claude":
         return dict(CLAUDE_DEFAULTS), True
     if explicit == "agy":
@@ -109,6 +120,8 @@ def _detect_initial_defaults() -> tuple[dict, bool]:
             return dict(CLAUDE_DEFAULTS), True
         if agy_ok:
             return dict(AGY_DEFAULTS), True
+        if (engines.get("codex") or {}).get("authenticated"):
+            return dict(CODEX_DEFAULTS), True
         return dict(AGY_DEFAULTS), False
     if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
         return dict(CLAUDE_DEFAULTS), True
@@ -218,6 +231,8 @@ def delete_agent(name: str) -> bool:
 
 def set_defaults(updates: dict[str, str]) -> dict:
     reg = load_registry()
+    if "codex" in updates.values():
+        reg["agents"].setdefault("codex", DEFAULT_REGISTRY["agents"]["codex"])
     for role, target in updates.items():
         if role in ROLES and target in reg["agents"]:
             reg["defaults"][role] = target

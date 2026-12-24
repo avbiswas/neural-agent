@@ -258,9 +258,13 @@ def resolve_target(agent_name=None, role=None, engine=None, model=None,
             profile, profile_name = candidate, default_name
 
     if profile is not None:
+        use_profile = not model or model == profile_name or model in ("default", "chat", "heavy", "dream", "commit", "timer", "sonnet", "opus")
+        selected = profile["model"] if use_profile else model
+        if selected == "default" and (role == "heavy" or model in ("heavy", "opus")):
+            selected = "heavy"
         eng, resolved_model = resolve_engine_and_model(
             engine=engine or profile["engine"],
-            model=profile["model"] if (not model or model == profile_name or model in ("default", "chat", "heavy", "dream", "commit", "timer", "sonnet", "opus")) else model,
+            model=selected,
             config=config,
         )
         combined_system = system
@@ -370,11 +374,11 @@ def _run_loop(initial_prompt, eng, send, lines, stdin, more_messages, cancelled,
     stop = None
     while True:
         if time.time() - last_check >= 1:
-            if stdin_open:
+            if stdin_open and eng.streaming_input:
                 for text in more_messages():
                     send(text)
-                if cancelled():
-                    stop = "cancelled"
+            if stdin_open and cancelled():
+                stop = "cancelled"
             last_check = time.time()
         if time.monotonic() > deadline:
             stop = f"timed out after {timeout // 60} minute{'' if timeout // 60 == 1 else 's'}"
@@ -400,7 +404,7 @@ def _run_loop(initial_prompt, eng, send, lines, stdin, more_messages, cancelled,
                 context_tokens = event["context_tokens"]
             elif event["type"] == "result":
                 results.append(event)
-                if stdin_open:
+                if stdin_open and eng.streaming_input:
                     stdin.write(json.dumps({"type": "close_stdin"}) + "\n")
                     stdin.flush()
                     stdin_open = False

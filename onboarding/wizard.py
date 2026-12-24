@@ -54,15 +54,15 @@ def write_env(updates):
 AGENT_HOME = Path("/app/data/agent-home")
 
 
-def agy_env():
-    """Environment for running agy against the persistent agent-home volume."""
+def agent_env():
+    """Environment for running agent CLIs against the persistent agent-home volume."""
     return {"PATH": os.environ["PATH"], "HOME": str(AGENT_HOME)}
 
 
 def check_agy_status():
     """Is agy already signed in inside AGENT_HOME?"""
     try:
-        result = subprocess.run(["agy", "login", "--status"], env=agy_env(),
+        result = subprocess.run(["agy", "login", "--status"], env=agent_env(),
                                 capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -75,7 +75,7 @@ def check_agy():
         result = subprocess.run(
             ["agy", "-p", "Reply with just the word OK.", "--no-server",
              "--model", "gemini-4-neon-medium", "--output-format", "text"],
-            env=agy_env(), capture_output=True, text=True, timeout=120)
+            env=agent_env(), capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0 and "ok" in result.stdout.lower()
@@ -248,18 +248,25 @@ def cli():
     print("Let's set up your agent. Five steps, about 15 minutes.")
 
     step(1, "Agent engine & login")
-    engine = ask("Which agent engine? (agy / claude)", env.get("AGENT_ENGINE", "agy")).lower()
-    while engine not in ("agy", "claude"):
-        engine = ask("✗ Choose 'agy' or 'claude'", "agy").lower()
+    engine = ask("Which agent engine? (agy / claude / codex)", env.get("AGENT_ENGINE", "agy")).lower()
+    while engine not in ("agy", "claude", "codex"):
+        engine = ask("✗ Choose 'agy', 'claude' or 'codex'", "agy").lower()
     new["AGENT_ENGINE"] = engine
 
-    if engine == "agy":
+    if engine == "codex":
+        AGENT_HOME.mkdir(parents=True, exist_ok=True)
+        codex = registry.ENGINES["codex"]
+        if not (codex.health_check(AGENT_HOME, {})["authenticated"] and keep("Your Codex login", True)):
+            while subprocess.run(["codex", "login", "--device-auth"], env=agent_env()).returncode:
+                if not ask("Codex login failed. Retry? (y/n)", "y").lower().startswith("y"):
+                    return False
+    elif engine == "agy":
         AGENT_HOME.mkdir(parents=True, exist_ok=True)
         if not (check_agy_status() and keep("Your Antigravity (agy) login", True)):
             print("Next, agy prints a Google sign-in URL. Open it in your browser, sign in with\n"
                   "your Google account (AI Pro / Ultra subscription), and paste the code back here.\n")
             while True:
-                subprocess.run(["agy", "login", "--no-browser"], env=agy_env())
+                subprocess.run(["agy", "login", "--no-browser"], env=agent_env())
                 print("Checking it...")
                 if check_agy():
                     print("✓ Antigravity (agy) login works.")
@@ -334,7 +341,9 @@ def cli():
         choose_repos(new.get("TZ") or env.get("TZ"))
 
     write_env(new)
-    if new.get("AGENT_ENGINE") == "claude":
+    if engine == "codex":
+        registry.set_defaults(registry.CODEX_DEFAULTS)
+    elif new.get("AGENT_ENGINE") == "claude":
         registry.set_defaults(registry.CLAUDE_DEFAULTS)
     elif new.get("AGENT_ENGINE") == "agy":
         registry.set_defaults(registry.AGY_DEFAULTS)
@@ -353,7 +362,9 @@ class Wizard(github.Setup):  # the GitHub app pages (/github, /created, /install
     def do_GET(self):
         if self.path == "/":
             env = read_env()
-            state = {"claude": bool(env.get("CLAUDE_CODE_OAUTH_TOKEN")),
+            state = {"engine": env.get("AGENT_ENGINE"),
+                     "codex": registry.ENGINES["codex"].health_check(AGENT_HOME, {})["authenticated"],
+                     "claude": bool(env.get("CLAUDE_CODE_OAUTH_TOKEN")),
                      "telegram": bool(env.get("TELEGRAM_CHAT_ID")),
                      "tz": env.get("TZ") or os.environ.get("HOST_TZ", ""),
                      "tailscale": bool(env.get("TS_AUTHKEY")),
@@ -368,7 +379,9 @@ class Wizard(github.Setup):  # the GitHub app pages (/github, /created, /install
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         value = body.get("value", "").strip()
-        if self.path == "/check/claude":
+        if self.path == "/check/codex":
+            answer = {"ok": registry.ENGINES["codex"].health_check(AGENT_HOME, {})["authenticated"]}
+        elif self.path == "/check/claude":
             ok = check_claude(value)
             self.pending["CLAUDE_CODE_OAUTH_TOKEN"] = value if ok else None
             answer = {"ok": ok}
@@ -400,9 +413,11 @@ class Wizard(github.Setup):  # the GitHub app pages (/github, /created, /install
                 github.set_repos(body["workspace"], body["history"])
             if body.get("restore") and app:
                 print("\n".join(restore.restore(app, self.pending.get("TZ") or read_env().get("TZ"), body["restore"])))
+            engine = body.get("engine")
+            if engine in ("claude", "codex") and engine != read_env().get("AGENT_ENGINE"):
+                self.pending["AGENT_ENGINE"] = engine
+                registry.set_defaults(registry.CODEX_DEFAULTS if engine == "codex" else registry.CLAUDE_DEFAULTS)
             write_env(self.pending)
-            if self.pending.get("CLAUDE_CODE_OAUTH_TOKEN") and not read_env().get("AGENT_ENGINE"):
-                registry.set_defaults(registry.CLAUDE_DEFAULTS)
             prepare_folders()
             answer = {"ok": True}
         else:

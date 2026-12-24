@@ -23,20 +23,6 @@ HOST = os.environ.get("ADMIN_HOST", "127.0.0.1")
 PORT = int(os.environ.get("ADMIN_PORT", "8082"))
 FORM_TOKEN = secrets.token_urlsafe(16)
 
-MODEL_SUGGESTIONS = [
-    "gemini-4-neon-medium",
-    "gemini-4-neon-high",
-    "gemini-4-neon-xhigh",
-    "gemini-4-neon-low",
-    "gemini-4-carbon-medium",
-    "gemini-4-carbon-high",
-    "gemini-4-hydrogen-medium",
-    "gemini-pro-orchestrator-neon",
-    "sonnet",
-    "opus",
-    "haiku",
-]
-
 ROLE_DESCRIPTIONS = {
     "chat": "Main Telegram / terminal conversation",
     "heavy": "Default heavy or delegated background work",
@@ -51,6 +37,14 @@ def render_page(flash: str = "", error: str = "") -> str:
     agents = reg["agents"]
     defaults = reg["defaults"]
     agent_names = sorted(agents.keys())
+    engines = agent_sdk.runner_engines()
+
+    def model_label(cfg):
+        info = engines[cfg["engine"]]
+        model = cfg["model"]
+        if model == "default":
+            return f'Default ({info["default_model"]})'
+        return info.get("labels", {}).get(model, model)
 
     # Role defaults rows
     role_rows = []
@@ -58,7 +52,7 @@ def render_page(flash: str = "", error: str = "") -> str:
         current = defaults.get(role, "")
         options = "".join(
             f'<option value="{html.escape(name)}"{" selected" if name == current else ""}>'
-            f'{html.escape(name)} ({html.escape(agents[name]["engine"])}:{html.escape(agents[name]["model"])})</option>'
+            f'{html.escape(name)} ({html.escape(agents[name]["engine"])}:{html.escape(model_label(agents[name]))})</option>'
             for name in agent_names
         )
         role_rows.append(
@@ -92,7 +86,7 @@ def render_page(flash: str = "", error: str = "") -> str:
             <div class="agent-title">
               <strong>{html.escape(name)}</strong>
               <span class="badge badge-eng">{html.escape(cfg['engine'])}</span>
-              <code class="model-tag">{html.escape(cfg['model'])}</code>
+              <code class="model-tag">{html.escape(model_label(cfg))}</code>
               <span class="badge {status_cls}">{status_txt}</span>
             </div>
             <div class="actions">
@@ -122,7 +116,7 @@ def render_page(flash: str = "", error: str = "") -> str:
         f'<option value="{html.escape(eng)}">{html.escape(eng)}</option>'
         for eng in sorted(ENGINES)
     )
-    model_datalist = "".join(f'<option value="{html.escape(m)}">' for m in MODEL_SUGGESTIONS)
+    model_options = json.dumps(engines).replace("<", r"\u003c")
     banner = ""
     if error:
         banner = f'<div class="banner banner-err">{html.escape(error)}</div>'
@@ -227,9 +221,10 @@ def render_page(flash: str = "", error: str = "") -> str:
           <select id="f-engine" name="engine">{engine_options}</select>
         </div>
         <div class="field">
-          <label for="f-model">Model</label>
-          <input type="text" id="f-model" name="model" list="models" placeholder="e.g. gemini-4-neon-medium" required>
-          <datalist id="models">{model_datalist}</datalist>
+          <label for="model-choice">Model</label>
+          <select id="model-choice" name="model" required></select>
+          <input type="text" id="f-model" name="model" aria-label="Custom model ID" placeholder="Custom model ID" required disabled hidden>
+          <small class="muted" id="catalog-note"></small>
         </div>
       </div>
       <div class="field">
@@ -255,11 +250,50 @@ def render_page(flash: str = "", error: str = "") -> str:
 <script>
 const FORM_TOKEN = {json.dumps(FORM_TOKEN)};
 const BASE = location.pathname.startsWith("/admin") ? "/admin" : "";
+const catalogs = {model_options};
+const engineField = document.getElementById("f-engine");
+const choice = document.getElementById("model-choice");
+const custom = document.getElementById("f-model");
+function showModels(saved = "") {{
+  const info = catalogs[engineField.value];
+  const ids = info.models;
+  const labels = info.labels || {{}};
+  choice.replaceChildren(new Option("Default (" + info.default_model + ")", "default"));
+  for (const id of ids) choice.add(new Option(labels[id] || id, id));
+  choice.add(new Option("Custom model…", ""));
+  const manual = saved && saved !== "default" && !ids.includes(saved);
+  custom.value = manual ? saved : "";
+  choice.value = manual ? "" : saved || "default";
+  document.getElementById("catalog-note").textContent = !ids.length
+    ? "Catalog unavailable. Enter a model ID or reload to retry."
+    : engineField.value === "codex" && !ids.includes(info.default_model)
+      ? "Default is absent from the current catalog. Choose a listed model." : "";
+  choice.onchange();
+}}
+choice.onchange = () => {{
+  const manual = choice.value === "";
+  choice.required = !manual;
+  choice.name = manual ? "" : "model";
+  custom.hidden = custom.disabled = !manual;
+}};
+engineField.onchange = () => showModels();
+showModels();
+setInterval(async () => {{
+  if (document.hidden) return;
+  try {{
+    const response = await fetch(BASE + "/api/engines", {{cache: "no-store"}});
+    if (!response.ok) return;
+    const next = (await response.json()).codex;
+    if (!next.models.length || JSON.stringify(next) === JSON.stringify(catalogs.codex)) return;
+    catalogs.codex = next;
+    if (engineField.value === "codex" && choice.value) showModels(choice.value);
+  }} catch {{ /* Keep the current choices until the next refresh. */ }}
+}}, 300000);
 function editAgent(a) {{
   document.getElementById("form-title").textContent = "Edit Agent: " + a.name;
   document.getElementById("f-name").value = a.name;
   document.getElementById("f-engine").value = a.engine;
-  document.getElementById("f-model").value = a.model;
+  showModels(a.model);
   document.getElementById("f-desc").value = a.description || "";
   document.getElementById("f-sys").value = a.system_prompt || "";
   document.getElementById("f-args").value = a.extra_args || "";
@@ -269,6 +303,7 @@ function editAgent(a) {{
 function resetForm() {{
   document.getElementById("form-title").textContent = "Add / Edit Agent";
   for (const id of ["f-name", "f-model", "f-desc", "f-sys", "f-args"]) document.getElementById(id).value = "";
+  showModels();
   document.getElementById("f-enabled").checked = true;
 }}
 async function testAgent(name, btn) {{
@@ -309,7 +344,7 @@ class Admin(http.server.BaseHTTPRequestHandler):
         if path == "/api/agents":
             return self.reply_json(registry.load_registry())
         if path == "/api/engines":
-            return self.reply_json(agent_sdk.get_engines())
+            return self.reply_json(agent_sdk.runner_engines())
         if path == "/api/status":
             return self.reply_json(agent_sdk.get_status())
         self.reply_html(render_page(flash=qs.get("msg", [""])[0], error=qs.get("err", [""])[0]))

@@ -5,7 +5,7 @@ description: Discover configured agents, check which engines and agents are reac
 
 # Agents & Delegation
 
-You run inside a multi-engine harness where named agents can run on different engines (`agy`, `claude`, and future engines like `codex`) and models simultaneously.
+You run inside a multi-engine harness where named agents can run on different engines (`agy`, `claude`, and `codex`) and models simultaneously.
 
 ## 1. Discovering Agents, Engines, and Live Status
 

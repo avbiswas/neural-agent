@@ -1,3 +1,8 @@
+FROM node:22-bookworm-slim AS codex
+RUN npm install --prefix /opt/codex @openai/codex@0.180.0 \
+    && cp "$(find /opt/codex -type f -name codex)" /usr/local/bin/codex \
+    && codex --version
+
 # One image for every service; each service runs one script (see compose.yaml).
 FROM python:3.12-slim
 
@@ -23,6 +28,7 @@ COPY --chmod=755 bin/claude /usr/local/lib/agent-bin/claude
 # so a `claude -p` it runs can't skip the approvals. Root's, so the agent can't change it.
 RUN install -d -m 755 /etc/claude-code
 COPY --chmod=644 config/managed-settings.json /etc/claude-code/managed-settings.json
+COPY --from=codex /usr/local/bin/codex /usr/local/bin/codex
 USER agent
 WORKDIR /app
 # Mount points for the volumes, created as `agent` so the volumes are writable by it.
