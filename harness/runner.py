@@ -22,6 +22,7 @@ import threading
 from harness.agent import AGENT_HOME, MCP_URL, WORKSPACE, agent_env, load_config, prepare_home
 from harness.backends import supervise
 from harness.engines import ENGINES, get_engine
+from harness.haiku import play
 
 HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")  # 0.0.0.0 in Docker (compose network only)
 
@@ -40,6 +41,9 @@ class Run(socketserver.StreamRequestHandler):
             engines = {name: eng.health_check(AGENT_HOME, config) for name, eng in ENGINES.items()}
             self.wfile.write((json.dumps({"ok": True, "engines": engines}) + "\n").encode())
             self.wfile.flush()
+            return
+        if isinstance(header, dict) and header.get("type") == "haiku":  # a move in a page's game
+            self.wfile.write((json.dumps(play(header)) + "\n").encode())
             return
         if isinstance(header, list):
             engine_name, args, mcp_url = "claude", header, MCP_URL

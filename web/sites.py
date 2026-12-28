@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 import urllib.parse
@@ -34,11 +35,15 @@ DATA = SITES.parent / "sites-data"          # what pages save, and the backends 
 BACKENDS = DATA / ".backends.json"          # written by harness/backends.py in the runner
 RUNNER_HOST = os.environ.get("RUNNER", "127.0.0.1:9000").split(":")[0]
 PORT = int(os.environ.get("SITES_PORT", 8080))
-PRIVATE = {"site.json", "server", "node_modules"}  # never served as files, nor dotfiles; compared lowercased
+PRIVATE = {"site.json", "haiku.json", "server", "node_modules"}  # never served as files, nor dotfiles; compared lowercased
 MAX_BODY = 1_000_000                        # one saved entry, in bytes
 MAX_UPLOAD = 100_000_000                    # a request to a site's own server
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
 APPEND = threading.Lock()
+MAX_MOVE = 1500                             # one message to Haiku in a game, in characters
+MOVES_A_DAY = int(os.environ.get("HAIKU_MOVES_A_DAY", 1500))  # all sites together: they use the person's Claude plan
+MOVES = DATA / ".haiku-moves.json"          # {"day", "count"}
+MOVES_LOCK = threading.Lock()
 HOST = os.environ.get("SITES_HOST", "127.0.0.1")  # 0.0.0.0 inside Docker; compose publishes it on 127.0.0.1
 
 WIDGET = (Path(__file__).parent / "site_chat.js").read_text()
@@ -60,7 +65,7 @@ You have the shell, the web and skills: use them for the page's sake, like \
 fetching data it shows, running or fixing its backend (site.json, server/), \
 installing what it needs, or checking that a change works. Keep your changes \
 inside the page's folder, and never edit memory/ or CLAUDE.md. Pages have \
-window.site (save/load entries, get/set shared state, notify to wake the main \
+window.site (save/load entries, get/set shared state, haiku to play a game with Haiku (roles in haiku.json), notify to wake the main \
 agent): see the sites skill if a change needs it.
 
 After a change, say in a sentence what you changed: they get a button to \
@@ -311,6 +316,55 @@ class Sites(http.server.SimpleHTTPRequestHandler):
         self.reply(b'{"ok": true}', "application/json")
         return True
 
+    def haiku(self):
+        """/<site>/_haiku: {"role", "session"?, "message"?} -> {"session", "tool", "args"}.
+        A move by Haiku in the site's game (harness/haiku.py, in the runner)."""
+        match = re.fullmatch(r"/([a-z0-9][a-z0-9_-]*)/_haiku", self.path.split("?")[0])
+        if not match:
+            return False
+        site = match.group(1)
+        try:
+            roles = json.loads((SITES / site / "haiku.json").read_text())
+        except (OSError, ValueError):
+            self.send_error(404)
+            return True
+        body, ok = self.json_body()
+        if not ok:
+            return True
+        message = body.get("message") if isinstance(body, dict) else None
+        if not isinstance(body, dict) or str(body.get("role")) not in roles or not (
+                message is None or isinstance(message, str) and 0 < len(message) <= MAX_MOVE):
+            self.send_error(400, f"Send a role and a message of up to {MAX_MOVE} characters")
+            return True
+        if message and not self.count_move():
+            self.send_error(429, "That is all for today")
+            return True
+        request = {"type": "haiku", "site": site, "role": str(body["role"]), "session": body.get("session"), "message": message}
+        try:
+            with socket.create_connection((RUNNER_HOST, 9000), timeout=60) as conn:
+                conn.sendall((json.dumps(request) + "\n").encode())
+                answer = json.loads(conn.makefile().readline())
+        except (OSError, ValueError):
+            answer = {"error": "failed"}
+        if "error" in answer:
+            self.send_error(410 if answer["error"] == "gone" else 502, "Haiku did not answer")
+            return True
+        self.reply(json.dumps(answer).encode(), "application/json")
+        return True
+
+    def count_move(self):
+        with MOVES_LOCK:
+            today = time.strftime("%F")
+            try:
+                used = json.loads(MOVES.read_text())
+                count = int(used["count"]) if used["day"] == today else 0
+            except (OSError, ValueError, KeyError, TypeError):
+                count = 0
+            if count >= MOVES_A_DAY:
+                return False
+            MOVES.write_text(json.dumps({"day": today, "count": count + 1}))
+            return True
+
     def backend(self):
         """Forward to the site's own server, if it has one for this path."""
         site = self.path.lstrip("/").split("/")[0].split("?")[0]
@@ -364,11 +418,11 @@ class Sites(http.server.SimpleHTTPRequestHandler):
         # Our endpoints take JSON only. A browser won't send that from another
         # website without asking first, and we never say yes, so no other site
         # can post here, wake the agent or drive the site chat.
-        ours = self.path == "/_chat" or re.search(r"^/[^/]+/_(data|state|notify)(/|$|\?)", self.path)
+        ours = self.path == "/_chat" or re.search(r"^/[^/]+/_(data|state|notify|haiku)(/|$|\?)", self.path)
         if ours and self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             return self.send_error(415, "Send JSON (Content-Type: application/json)")
         if self.path != "/_chat":
-            return self.saved_data() or self.notify() or self.backend() or self.send_error(404)
+            return self.saved_data() or self.notify() or self.haiku() or self.backend() or self.send_error(404)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         model = "opus" if body.get("model") == "opus" else "sonnet"
         site = body["page"].strip("/").split("/")[0]
