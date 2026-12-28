@@ -14,7 +14,7 @@ from harness.engines import ENGINES
 
 REGISTRY_PATH = Path(os.environ.get("AGENTS_CONFIG", Path(__file__).parents[1] / "data" / "agents.json"))
 AGENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
-ROLES = ("chat", "heavy", "dream", "commit", "timer")
+ROLES = ("chat", "heavy", "dream", "commit", "timer", "site")
 
 CODEX_DEFAULTS = dict.fromkeys(ROLES, "codex")
 CLAUDE_DEFAULTS = {
@@ -23,6 +23,7 @@ CLAUDE_DEFAULTS = {
     "dream": "claude-opus",
     "commit": "claude-sonnet",
     "timer": "claude-sonnet",
+    "site": "claude-haiku",
 }
 AGY_DEFAULTS = {
     "chat": "neon",
@@ -30,6 +31,7 @@ AGY_DEFAULTS = {
     "dream": "neon",
     "commit": "neon",
     "timer": "neon",
+    "site": "neon",
 }
 
 DEFAULT_REGISTRY = {
@@ -55,6 +57,14 @@ DEFAULT_REGISTRY = {
             "engine": "agy",
             "model": "gemini-4-neon-high",
             "description": "High-reasoning Gemini 4 Neon agent for deep research, architecture, and complex coding.",
+            "system_prompt": "",
+            "extra_args": [],
+            "enabled": True,
+        },
+        "claude-haiku": {
+            "engine": "claude",
+            "model": "haiku",
+            "description": "Fast, lightweight Claude Haiku agent via Claude Code CLI.",
             "system_prompt": "",
             "extra_args": [],
             "enabled": True,
@@ -154,8 +164,16 @@ def load_registry() -> dict:
         return _copy_default()
     if not isinstance(data, dict):
         return _copy_default()
-    defaults = {**DEFAULT_REGISTRY["defaults"], **(data.get("defaults") or {})}
+    saved_defaults = data.get("defaults") or {}
+    defaults = {**DEFAULT_REGISTRY["defaults"], **saved_defaults}
     agents = data.get("agents") if isinstance(data.get("agents"), dict) else {}
+    if "site" not in saved_defaults and saved_defaults.get("chat"):
+        chat_name = saved_defaults["chat"]
+        chat_cfg = agents.get(chat_name) or {}
+        if chat_cfg.get("engine") == "claude" and "claude-haiku" in agents:
+            defaults["site"] = "claude-haiku"
+        elif chat_name in agents:
+            defaults["site"] = chat_name
     return {"defaults": defaults, "agents": agents}
 
 

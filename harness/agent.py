@@ -250,15 +250,16 @@ def resolve_target(agent_name=None, role=None, engine=None, model=None,
             profile, profile_name = candidate, lookup.strip().lower()
 
     # 2. Otherwise fall back to the configured default agent for `role` (or chat).
-    if profile is None and not engine and (not model or model in ("default", "chat", "heavy", "dream", "commit", "timer", "sonnet", "opus")):
-        effective_role = role or ("heavy" if model in ("heavy", "opus") else (model if model in ("chat", "dream", "commit", "timer") else "chat"))
+    known_roles = ("chat", "heavy", "dream", "commit", "timer", "site")
+    if profile is None and not engine and (not model or model in ("default", *known_roles, "sonnet", "opus")):
+        effective_role = role or ("heavy" if model in ("heavy", "opus") else (model if model in known_roles else "chat"))
         default_name = defaults.get(effective_role) or defaults.get("chat")
         candidate = agents.get(default_name) if default_name else None
         if candidate and candidate.get("enabled", True):
             profile, profile_name = candidate, default_name
 
     if profile is not None:
-        use_profile = not model or model == profile_name or model in ("default", "chat", "heavy", "dream", "commit", "timer", "sonnet", "opus")
+        use_profile = not model or model == profile_name or model in ("default", *known_roles, "sonnet", "opus")
         selected = profile["model"] if use_profile else model
         if selected == "default" and (role == "heavy" or model in ("heavy", "opus")):
             selected = "heavy"

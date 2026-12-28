@@ -60,8 +60,18 @@ await site.save("answers", {...})          // add an entry to sites-data/<site>/
 const entries = await site.load("answers") // [{at, data}, ...]
 await site.get("board")                    // one JSON document: sites-data/<site>/board.json
 await site.set("board", {...})             // replace it
+const ai = await site.ai("guesser")        // sandboxed AI session (roles in ai.json)
+await ai.send("Clue: yellow fruit")        // {tool: "guess", args: {text: "banana"}}
 await site.notify("Form submitted", {...}) // wake you with this message (+ optional data)
 ```
+
+- `ai` runs a sandboxed, stateful AI session using the engine/model configured
+  for the `site` role in Admin (or an optional `{agent, model}` override). Define
+  roles in `sites/<site>/ai.json` (never served to browsers):
+  `{"roleName": {"system": "...", "tools": [{"name": "...", "description": "...", "inputSchema": {...}}]}}`.
+  Call `ai.send(message, recap)` to get `{tool, args}`; `recap` is sent automatically
+  if an idle session had to restart. `site.haiku(...)` and `haiku.json` still work
+  as backwards-compatible aliases.
 
 - `get` and `set` hold shared state that you and the page both change. For
   example, you write `sites-data/<site>/board.json` (a list of ideas) and the
@@ -164,7 +174,7 @@ Put the file in a site folder and send the link. A folder with no
 
 ## Rules
 
-- `site.json`, dotfiles, and `server/` and `node_modules/` folders are never
+- `site.json`, `ai.json`, `haiku.json`, dotfiles, and `server/` and `node_modules/` folders are never
   served as files, so keep backend code in `server/`. Everything else in a
   site folder can be opened by the person.
 

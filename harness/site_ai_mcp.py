@@ -1,9 +1,9 @@
-"""The MCP server a game's Haiku answers through (stdio; started by the claude CLI, see haiku.py).
+"""Minimal stdio MCP server for Claude site AI sessions (see harness/site_ai.py).
 
-    python game_mcp.py <haiku.json> <role>
+    python -m harness.site_ai_mcp <config.json> <role>
 
-It offers the role's tools and says "ok" to every call. The runner reads the
-call itself from the CLI's output and passes it on to the page.
+Exposes only the role's declared JSON-schema tools and replies "ok" to each
+call; site_ai.py reads the structured tool call from the CLI stream.
 """
 import json
 import sys
@@ -16,7 +16,7 @@ for line in sys.stdin:
     method, reply = message.get("method"), {"jsonrpc": "2.0", "id": message["id"]}
     if method == "initialize":
         reply["result"] = {"protocolVersion": message["params"]["protocolVersion"],
-                           "capabilities": {"tools": {}}, "serverInfo": {"name": "game", "version": "1"}}
+                           "capabilities": {"tools": {}}, "serverInfo": {"name": "site_ai", "version": "1"}}
     elif method == "tools/list":
         reply["result"] = {"tools": tools}
     elif method == "tools/call":

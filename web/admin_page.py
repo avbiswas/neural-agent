@@ -29,6 +29,7 @@ ROLE_DESCRIPTIONS = {
     "dream": "Nightly memory review (/dream)",
     "commit": "Hourly workspace review & commit (/commit)",
     "timer": "Default for scheduled jobs & follow-ups",
+    "site": "Fast structured AI for interactive sites & games (window.site.ai)",
 }
 
 
