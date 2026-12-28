@@ -242,6 +242,7 @@ class SiteAiTests(unittest.TestCase):
                 cmd = popen.call_args[0][0]
                 self.assertIn("--json-schema", cmd)
                 self.assertIn("--no-server", cmd)
+                self.assertNotIn("--effort", cmd)
                 self.assertNotIn("--dangerously-skip-permissions", cmd)
 
                 self.assertEqual(sess.send("yellow fruit"), {"tool": "guess", "args": {"text": "banana"}})

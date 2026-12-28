@@ -319,7 +319,7 @@ class AgySiteSession(SiteSession):
         self.proc = subprocess.Popen(
             [binary, "--input-format", "stream-json", "--output-format", "stream-json",
              "--no-server", "--disable-slash-commands", "--model", model,
-             "--effort", "low", "--json-schema", str(self.schema_file)],
+             "--json-schema", str(self.schema_file)],
             cwd=HOME, env=agent_env(engine),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True,
