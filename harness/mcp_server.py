@@ -123,7 +123,7 @@ def set_followup(prompt: str, in_minutes: float | None = None, at: str | None = 
     in_minutes, or at as a local time like '2026-11-26 18:00'.
     Pass `agent` (a name from list_agents) or `model` (an agent name or
     'engine:model' spec); leave blank for the default timer agent."""
-    target = (agent or model or "").strip() or (registry.get_default_agent("timer") or "default")
+    target = (agent or model or "").strip() or "default"
     if at:
         due = datetime.fromisoformat(at).astimezone(timezone.utc)  # naive = local time
     elif in_minutes is not None:
@@ -134,7 +134,9 @@ def set_followup(prompt: str, in_minutes: float | None = None, at: str | None = 
         return "error: that time has already passed"
     timer = connect().execute("INSERT INTO timers (prompt, due_at, model) VALUES (?, ?, ?) RETURNING *",
                               (prompt, due.strftime(DB_TIME), target)).fetchone()
-    return f"timer #{timer['id']} set for {local(timer['due_at'])} [{target}]"
+    effective = registry.get_default_agent("timer") or "default"
+    label = f"default ({effective})" if target == "default" and effective != "default" else target
+    return f"timer #{timer['id']} set for {local(timer['due_at'])} [{label}]"
 
 
 @server.tool()
@@ -145,7 +147,7 @@ def create_schedule(cron: str, prompt: str, model: str = "", agent: str = "") ->
     to stand on its own. Runs are silent unless it uses send_message.
     Pass `agent` (a name from list_agents) or `model` (an agent name or
     'engine:model' spec); leave blank for the default timer agent."""
-    target = (agent or model or "").strip() or (registry.get_default_agent("timer") or "default")
+    target = (agent or model or "").strip() or "default"
     if not croniter.is_valid(cron):
         return f"error: {cron!r} is not a valid cron expression"
     db = connect()
@@ -154,7 +156,9 @@ def create_schedule(cron: str, prompt: str, model: str = "", agent: str = "") ->
         return f"error: already {count} schedules. Cancel one first (list_timers)."
     timer = db.execute("INSERT INTO timers (prompt, due_at, cron, model) VALUES (?, ?, ?, ?) RETURNING *",
                        (prompt, next_run(cron), cron, target)).fetchone()
-    return f"schedule #{timer['id']} set ({cron}), first run {local(timer['due_at'])} [{target}]"
+    effective = registry.get_default_agent("timer") or "default"
+    label = f"default ({effective})" if target == "default" and effective != "default" else target
+    return f"schedule #{timer['id']} set ({cron}), first run {local(timer['due_at'])} [{label}]"
 
 
 @server.tool()

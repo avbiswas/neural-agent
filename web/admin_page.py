@@ -15,7 +15,7 @@ import shlex
 import time
 import urllib.parse
 
-from harness import agent_sdk, registry
+from harness import agent_sdk, registry, schedules
 from harness.agent import run_agent
 from harness.engines import ENGINES
 
@@ -37,7 +37,12 @@ def render_page(flash: str = "", error: str = "") -> str:
     agents = reg["agents"]
     defaults = reg["defaults"]
     agent_names = sorted(agents.keys())
+    enabled_names = [name for name in agent_names if agents[name].get("enabled", True)]
     engines = agent_sdk.runner_engines()
+    sched_data = schedules.list_schedules(reg=reg)
+    sched_items = sched_data["schedules"]
+    sched_summary = sched_data["summary"]
+    sched_sources = sched_data["sources"]
 
     def model_label(cfg):
         info = engines[cfg["engine"]]
@@ -45,6 +50,160 @@ def render_page(flash: str = "", error: str = "") -> str:
         if model == "default":
             return f'Default ({info["default_model"]})'
         return info.get("labels", {}).get(model, model)
+
+    timer_default = defaults.get("timer") or defaults.get("chat") or ""
+
+    def target_options(selected: str, *, include_current_if_unlisted: bool = False) -> str:
+        sel = (selected or "default").strip()
+        sel_lower = sel.lower()
+        opts = []
+        valid_lower = {"default", *enabled_names}
+        if include_current_if_unlisted and sel_lower not in valid_lower:
+            if sel_lower in agents and not agents[sel_lower].get("enabled", True):
+                note = "current — disabled"
+            elif sel_lower in schedules.LEGACY_ALIASES:
+                note = "current — legacy"
+            elif ":" in sel:
+                note = "current — direct"
+            else:
+                note = "current — missing"
+            opts.append(f'<option value="{html.escape(sel)}" selected>{html.escape(sel)} ({note})</option>')
+        default_text = f"Default (timer role → {timer_default})" if timer_default else "Default (timer role)"
+        opts.append(
+            f'<option value="default"{" selected" if sel_lower == "default" else ""}>'
+            f'{html.escape(default_text)}</option>'
+        )
+        for name in enabled_names:
+            opts.append(
+                f'<option value="{html.escape(name)}"{" selected" if sel_lower == name else ""}>'
+                f'{html.escape(name)} ({html.escape(agents[name]["engine"])}:{html.escape(model_label(agents[name]))})</option>'
+            )
+        return "".join(opts)
+
+    # Scheduled jobs summary badges
+    health_badges = []
+    if sched_summary["total"] == 0:
+        health_badges.append('<span class="badge badge-kind">none active</span>')
+    else:
+        if sched_summary["healthy"]:
+            health_badges.append(f'<span class="badge badge-on">{sched_summary["healthy"]} healthy</span>')
+        if sched_summary["warn"]:
+            health_badges.append(f'<span class="badge badge-warn">{sched_summary["warn"]} warning</span>')
+        if sched_summary["unhealthy"]:
+            health_badges.append(f'<span class="badge badge-err">{sched_summary["unhealthy"]} unhealthy</span>')
+
+    # Mass replace toolbar
+    bulk_bar = ""
+    if sched_summary["editable"] > 0 and enabled_names:
+        from_opts = [
+            f'<option value="{html.escape(s["value"])}">'
+            f'{html.escape(s["value"])} ({s["count"]} job{"s" if s["count"] != 1 else ""})</option>'
+            for s in sched_sources
+        ]
+        from_opts.append(
+            f'<option value="*">All active jobs ({sched_summary["editable"]} '
+            f'job{"s" if sched_summary["editable"] != 1 else ""})</option>'
+        )
+        bulk_target_default = timer_default if timer_default in enabled_names else enabled_names[0]
+        bulk_bar = f"""
+    <form method="post" class="bulk-bar" onsubmit="return confirmBulkReplace(this)">
+      <input type="hidden" name="token" value="{FORM_TOKEN}">
+      <input type="hidden" name="action" value="replace_schedules">
+      <span class="muted" style="font-weight:600;">Replace</span>
+      <select name="from_agent" aria-label="Source agent">{"".join(from_opts)}</select>
+      <span class="muted">→</span>
+      <select name="to_agent" aria-label="Target agent">{target_options(bulk_target_default)}</select>
+      <button type="submit">Replace All</button>
+    </form>"""
+
+    # Individual scheduled job cards
+    sched_cards = []
+    health_meta = {
+        "healthy": ("badge-on", "Healthy", ""),
+        "warn": ("badge-warn", "Warning", " job-card-warn"),
+        "unhealthy": ("badge-err", "Unhealthy", " job-card-err"),
+    }
+    for item in sched_items:
+        h_cls, h_txt, card_cls = health_meta[item["health"]]
+        if item["kind"] == "system":
+            kind_html = f'<span class="badge badge-kind">system</span><code>{html.escape(item["cron"])}</code>'
+        elif item["kind"] == "schedule":
+            kind_html = f'<span class="badge badge-eng">schedule</span><code>{html.escape(item["cron"])}</code>'
+        else:
+            kind_html = '<span class="badge badge-kind">follow-up</span>'
+
+        due_html = f'<span class="muted">Next: {html.escape(item["due_local"])}</span>'
+        if item["overdue"]:
+            due_html += ' <span class="badge badge-warn">overdue</span>'
+
+        if item["editable"] and enabled_names:
+            assign_html = f"""
+            <form method="post" class="job-assign">
+              <input type="hidden" name="token" value="{FORM_TOKEN}">
+              <input type="hidden" name="action" value="update_schedule">
+              <input type="hidden" name="timer_id" value="{item['id']}">
+              <select name="to_agent" aria-label="Agent for job #{item['id']}">{target_options(item["configured"] or "default", include_current_if_unlisted=True)}</select>
+              <button class="btn-sm">Update</button>
+            </form>"""
+        elif item["kind"] == "system":
+            assign_html = f'<span class="muted">Uses <b>{html.escape(item["role"])}</b> default above</span>'
+        else:
+            assign_html = '<span class="muted">No enabled agents</span>'
+
+        prompt_text = item["prompt"]
+        if len(prompt_text) > 180:
+            prompt_html = (
+                f'<details class="job-prompt"><summary>{html.escape(prompt_text[:180])}… '
+                f'<span class="muted">(show full)</span></summary>'
+                f'<div style="margin-top:.35rem;">{html.escape(prompt_text)}</div></details>'
+            )
+        else:
+            prompt_html = f'<div class="job-prompt">{html.escape(prompt_text)}</div>'
+
+        configured_display = f"role:{item['role']}" if item["kind"] == "system" else (item["configured"] or "default")
+        meta_lines = [
+            f'<div class="meta"><b>Configured:</b> <code>{html.escape(configured_display)}</code> '
+            f'→ <b>Resolves to:</b> {html.escape(item["resolved_label"])}</div>'
+        ]
+
+        lr = item["last_run"]
+        if lr:
+            lr_status = lr["status"]
+            lr_extra = ""
+            if lr_status == "failed":
+                if item["last_run_stale"]:
+                    lr_extra = f' on previous agent <code>{html.escape(lr["model"] or "default")}</code> (reassigned; awaiting next run)'
+                elif lr["error"]:
+                    lr_extra = f' — {html.escape(lr["error"][:160])}'
+            lr_cls = "meta-err" if (lr_status == "failed" and not item["last_run_stale"]) else ""
+            meta_lines.append(
+                f'<div class="meta {lr_cls}"><b>Last run:</b> {html.escape(lr_status)} · '
+                f'{html.escape(lr["created_local"])}{lr_extra}</div>'
+            )
+        else:
+            meta_lines.append('<div class="meta"><b>Last run:</b> never</div>')
+
+        issues_html = ""
+        if item["issues"]:
+            list_cls = "issue-list issue-list-warn" if item["health"] == "warn" else "issue-list"
+            li = "".join(f"<li>{html.escape(msg)}</li>" for msg in item["issues"])
+            issues_html = f'<ul class="{list_cls}">{li}</ul>'
+
+        sched_cards.append(f"""
+        <div class="job-card{card_cls}">
+          <div class="agent-head">
+            <div class="agent-title">
+              <strong>#{item['id']}</strong>
+              {kind_html}
+              <span class="badge {h_cls}">{h_txt}</span>
+              {due_html}
+            </div>
+            {assign_html}
+          </div>
+          {prompt_html}
+          {"".join(meta_lines)}
+          {issues_html}
+        </div>""")
 
     # Role defaults rows
     role_rows = []
@@ -132,12 +291,12 @@ def render_page(flash: str = "", error: str = "") -> str:
 <style>
   :root {{
     --bg: #0f1115; --card: #171a21; --border: #262b36; --text: #e6e9ef;
-    --muted: #8b93a7; --accent: #5b8cff; --ok: #34d399; --err: #f87171;
+    --muted: #8b93a7; --accent: #5b8cff; --ok: #34d399; --warn: #f59e0b; --err: #f87171;
   }}
   @media (prefers-color-scheme: light) {{
     :root {{
       --bg: #f6f7f9; --card: #ffffff; --border: #e2e6ee; --text: #14171f;
-      --muted: #5c6578; --accent: #2563eb; --ok: #059669; --err: #dc2626;
+      --muted: #5c6578; --accent: #2563eb; --ok: #059669; --warn: #d97706; --err: #dc2626;
     }}
   }}
   * {{ box-sizing: border-box; }}
@@ -168,7 +327,25 @@ def render_page(flash: str = "", error: str = "") -> str:
   .badge {{ font-size: .75rem; padding: .15rem .45rem; border-radius: 999px; font-weight: 600; }}
   .badge-eng {{ background: rgba(91, 140, 255, .18); color: var(--accent); }}
   .badge-on {{ background: rgba(52, 211, 153, .16); color: var(--ok); }}
-  .badge-off {{ background: rgba(139, 147, 167, .2); color: var(--muted); }}
+  .badge-warn {{ background: rgba(245, 158, 11, .16); color: var(--warn); }}
+  .badge-err {{ background: rgba(248, 113, 113, .16); color: var(--err); }}
+  .badge-off, .badge-kind {{ background: rgba(139, 147, 167, .2); color: var(--muted); }}
+  .panel-head {{ display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: 1rem; }}
+  .panel-head h2 {{ margin: 0; }}
+  .bulk-bar {{ display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; padding: .75rem .9rem;
+               margin-bottom: .9rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }}
+  .bulk-bar select {{ min-width: 190px; }}
+  .job-card {{ border: 1px solid var(--border); border-radius: 8px; padding: .85rem 1rem;
+               margin-bottom: .65rem; background: var(--bg); }}
+  .job-card-err {{ border-color: rgba(248, 113, 113, .45); }}
+  .job-card-warn {{ border-color: rgba(245, 158, 11, .45); }}
+  .job-prompt {{ margin: .45rem 0 .25rem; font-size: .92rem; white-space: pre-wrap; word-break: break-word; }}
+  .job-prompt summary {{ cursor: pointer; }}
+  .job-assign {{ display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }}
+  .job-assign select {{ min-width: 210px; font-size: .85rem; padding: .32rem .55rem; }}
+  .meta-err {{ color: var(--err); }}
+  .issue-list {{ margin: .35rem 0 0; padding-left: 1.15rem; font-size: .83rem; color: var(--err); }}
+  .issue-list-warn {{ color: var(--warn); }}
   .model-tag {{ font-size: .85rem; color: var(--muted); }}
   .desc {{ margin: .5rem 0 .25rem; font-size: .92rem; }}
   .meta {{ font-size: .83rem; color: var(--muted); margin-top: .25rem; }}
@@ -199,6 +376,15 @@ def render_page(flash: str = "", error: str = "") -> str:
       {"".join(role_rows)}
       <div style="margin-top: 1rem;"><button>Save Defaults</button></div>
     </form>
+  </section>
+
+  <section class="panel" id="schedules">
+    <div class="panel-head">
+      <h2>Scheduled Jobs ({sched_summary["total"]})</h2>
+      <div class="agent-title">{"".join(health_badges)}</div>
+    </div>
+    {bulk_bar}
+    {"".join(sched_cards) or '<p class="muted">No active scheduled jobs or follow-ups.</p>'}
   </section>
 
   <section class="panel">
@@ -289,6 +475,11 @@ setInterval(async () => {{
     if (engineField.value === "codex" && choice.value) showModels(choice.value);
   }} catch {{ /* Keep the current choices until the next refresh. */ }}
 }}, 300000);
+function confirmBulkReplace(form) {{
+  const fromOpt = form.from_agent.options[form.from_agent.selectedIndex].text;
+  const toOpt = form.to_agent.options[form.to_agent.selectedIndex].text;
+  return confirm(`Move scheduled jobs from "${{fromOpt}}" to "${{toOpt}}"?`);
+}}
 function editAgent(a) {{
   document.getElementById("form-title").textContent = "Edit Agent: " + a.name;
   document.getElementById("f-name").value = a.name;
@@ -347,6 +538,8 @@ class Admin(http.server.BaseHTTPRequestHandler):
             return self.reply_json(agent_sdk.runner_engines())
         if path == "/api/status":
             return self.reply_json(agent_sdk.get_status())
+        if path == "/api/schedules":
+            return self.reply_json(schedules.list_schedules())
         self.reply_html(render_page(flash=qs.get("msg", [""])[0], error=qs.get("err", [""])[0]))
 
     def do_POST(self):
@@ -394,16 +587,46 @@ class Admin(http.server.BaseHTTPRequestHandler):
                     enabled=one("enabled") == "1",
                 )
                 return self.redirect(msg=f"Saved agent '{one('name').strip().lower()}'.")
+            if action == "update_schedule":
+                try:
+                    timer_id = int(one("timer_id"))
+                except ValueError:
+                    raise ValueError("Invalid scheduled job ID.")
+                to_agent = one("to_agent").strip().lower()
+                schedules.update_schedule_agent(timer_id, to_agent)
+                return self.redirect(msg=f"Updated scheduled job #{timer_id} to '{to_agent}'.")
+            if action == "replace_schedules":
+                from_agent = one("from_agent").strip()
+                to_agent = one("to_agent").strip().lower()
+                count = schedules.replace_schedule_agents(from_agent, to_agent)
+                src_label = "all active jobs" if from_agent == "*" else f"'{from_agent}'"
+                if count:
+                    return self.redirect(
+                        msg=f"Moved {count} scheduled job{'s' if count != 1 else ''} from {src_label} to '{to_agent}'."
+                    )
+                return self.redirect(msg=f"No scheduled jobs needed moving from {src_label} to '{to_agent}'.")
             if action == "toggle":
                 name = one("name")
                 cfg = registry.get_agent(name)
                 if cfg:
-                    registry.upsert_agent(name, **{**cfg, "enabled": not cfg.get("enabled", True)})
-                    return self.redirect(msg=f"Updated agent '{name}'.")
+                    new_enabled = not cfg.get("enabled", True)
+                    registry.upsert_agent(name, **{**cfg, "enabled": new_enabled})
+                    msg = f"{'Enabled' if new_enabled else 'Disabled'} agent '{name}'."
+                    if not new_enabled:
+                        used = schedules.count_schedules_using(name)
+                        if used:
+                            verb = "references" if used == 1 else "reference"
+                            msg += f" {used} scheduled job{'s' if used != 1 else ''} still {verb} '{name}' — reassign below."
+                    return self.redirect(msg=msg)
             if action == "delete":
                 name = one("name")
                 registry.delete_agent(name)
-                return self.redirect(msg=f"Deleted agent '{name}'.")
+                msg = f"Deleted agent '{name}'."
+                used = schedules.count_schedules_using(name)
+                if used:
+                    verb = "references" if used == 1 else "reference"
+                    msg += f" {used} scheduled job{'s' if used != 1 else ''} still {verb} '{name}' — reassign below."
+                return self.redirect(msg=msg)
         except ValueError as exc:
             return self.redirect(err=str(exc))
         return self.redirect()
