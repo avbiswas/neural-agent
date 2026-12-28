@@ -287,7 +287,7 @@ class SiteAiTests(unittest.TestCase):
                 self.assertIn("--model", cmd)
                 self.assertEqual(cmd[cmd.index("--model") + 1], "sonnet")
                 self.assertIn("mcp__site_ai__guess", cmd)
-                self.assertIn("harness.site_ai_mcp", cmd[cmd.index("--mcp-config") + 1])
+                self.assertIn("site_ai_mcp.py", cmd[cmd.index("--mcp-config") + 1])
                 self.assertEqual(sess.send("red fruit"), {"tool": "guess", "args": {"text": "apple"}})
                 sess.close()
 

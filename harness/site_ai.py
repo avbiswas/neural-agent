@@ -225,7 +225,7 @@ class ClaudeSiteSession(SiteSession):
         self.events: queue.Queue = queue.Queue()
         self.owed = 0
         system = "\n\n".join(p for p in ((spec.get("system") or "").strip(), extra_system.strip()) if p)
-        server = {"command": sys.executable, "args": ["-m", "harness.site_ai_mcp", str(config_path), role]}
+        server = {"command": sys.executable, "args": [str(Path(__file__).with_name("site_ai_mcp.py")), str(config_path), role]}
         HOME.mkdir(parents=True, exist_ok=True)
         binary = shutil.which(engine.binary) or engine.binary
         self.proc = subprocess.Popen(
